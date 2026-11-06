@@ -8,7 +8,7 @@ import type { SourceContext } from '../src/sources/host.ts'
 import type { Trigger } from '../src/core/index.ts'
 
 const columns = [{ id: 'c1', title: 'Todo' }, { id: 'c2', title: 'In Progress' }]
-const write = (dir: string, cards: { id: string; columnId: string; title: string; note?: string; project?: string | null; model?: string | null }[]) =>
+const write = (dir: string, cards: { id: string; columnId: string; title: string; note?: string; project?: string | null; model?: string | null; recurrence?: { enabled?: boolean; runCount?: number; lastTriggeredAt?: string | null } | null }[]) =>
   writeFileSync(join(dir, '.dsh-kanban.json'), JSON.stringify({ columns, labels: [], cards }))
 
 /** Minimal SourceContext: triggers are collected, KV is an in-memory map, reports recorded. */
@@ -65,6 +65,29 @@ describe('kanban source', () => {
     const { ctx, triggers } = context()
     await poll(ctx, config())
     expect(triggers[0]!.meta).toMatchObject({ cardId: 'k1', project: '/Users/me/Projects/app', model: 'deepseek-account/deepseek-v4-pro' })
+  })
+
+  it('re-triggers a recurring card whose runCount bumped, overriding its stale mirror tag', async () => {
+    const { ctx, triggers, kv } = context()
+    write(dir, [{ id: 'k1', columnId: 'c1', title: 'Nightly report', recurrence: { enabled: true, runCount: 0 } }])
+    await poll(ctx, config())
+    expect(triggers).toHaveLength(1)
+    expect(triggers[0]!.id).toBe(key('kanban-card', 'k1'))
+    // Same card back in the inbox with a bumped run is a fresh cycle: new trigger id, new ticket.
+    write(dir, [{ id: 'k1', columnId: 'c1', title: 'Nightly report [T-deadbeef]', recurrence: { enabled: true, runCount: 1, lastTriggeredAt: '2026-11-06T02:00:00.000Z' } }])
+    await poll(ctx, config())
+    expect(triggers).toHaveLength(2)
+    expect(triggers[1]!.id).toBe(key('kanban-card', 'k1', '1'))
+    expect(triggers[1]!.meta.run).toBe(1)
+    expect(triggers[1]!.text).not.toContain('[T-')
+    await poll(ctx, config())
+    expect(triggers).toHaveLength(2)
+    // A legacy seen mark (the card id itself) still covers only run 0.
+    write(dir, [{ id: 'k2', columnId: 'c1', title: 'old' }, { id: 'k3', columnId: 'c1', title: 'new' }])
+    kv.set('kanban-seen:k2', 'k2')
+    await poll(ctx, config())
+    expect(triggers.map(trigger => trigger.meta.cardId)).toContain('k3')
+    expect(triggers.map(trigger => trigger.meta.cardId)).not.toContain('k2')
   })
 
   it('reports idle health instead of failing when the board file is absent', async () => {

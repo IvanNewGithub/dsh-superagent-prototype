@@ -23,7 +23,8 @@ const KanbanConfigSchema = z.object({
   pollSeconds: z.number().int().min(2).max(300).default(10) }).strict()
 export type KanbanConfig = z.infer<typeof KanbanConfigSchema>
 
-interface BoardCardFile { id: string; columnId: string; title: string; note?: string; createdAt?: string; project?: string | null; model?: string | null }
+interface BoardCardFile { id: string; columnId: string; title: string; note?: string; createdAt?: string; project?: string | null; model?: string | null;
+  recurrence?: { enabled?: boolean; runCount?: number; lastTriggeredAt?: string | null } | null }
 interface BoardFile { columns?: { id: string; title: string }[]; cards?: BoardCardFile[] }
 
 /** A `key: value` line in a card's title or note, folded into the Trigger's `meta`; `dir:` and `path:` mean `project:`. */
@@ -31,9 +32,11 @@ const HINT = /^\s*(project|dir|path|model)\s*[:=]\s*(\S[^\n]*)$/gim
 const HINT_KEY: Record<string, string> = { dir: 'project', path: 'project' }
 
 /** A card filed in the inbox by a person or the main Session reads as a direct request to the agent. */
-const cardTrigger = (card: BoardCardFile): Trigger => {
+const cardTrigger = (card: BoardCardFile, run = 0): Trigger => {
   const meta: Record<string, unknown> = { cardId: card.id }
-  const raw = card.note ? `${card.title}\n\n${card.note}` : card.title
+  // A re-queued recurring card can still carry a stale [T-] mirror tag; it marks the previous cycle.
+  const title = run > 0 ? card.title.replace(MIRROR_TAG, '').trim() : card.title
+  const raw = card.note ? `${title}\n\n${card.note}` : title
   const text = raw.replace(HINT, (_line, name: string, value: string) => {
     meta[HINT_KEY[name.toLowerCase()] ?? name.toLowerCase()] = value.trim()
     return ''
@@ -41,9 +44,10 @@ const cardTrigger = (card: BoardCardFile): Trigger => {
   // The dialog's Project and Model selects are explicit choices and outrank `key:` lines in the text.
   if (typeof card.project === 'string' && card.project.trim()) meta.project = card.project.trim()
   if (typeof card.model === 'string' && card.model.trim()) meta.model = card.model.trim()
-  return { id: key('kanban-card', card.id), source: SOURCE,
+  if (run > 0) meta.run = run
+  return { id: run > 0 ? key('kanban-card', card.id, String(run)) : key('kanban-card', card.id), source: SOURCE,
     threads: [{ source: SOURCE, id: `card:${card.id}` }], actor: { source: SOURCE, id: 'board' }, human: true,
-    addressed: 'direct', at: card.createdAt ?? new Date().toISOString(), text, meta }
+    addressed: 'direct', at: (run > 0 ? card.recurrence?.lastTriggeredAt : undefined) ?? card.createdAt ?? new Date().toISOString(), text, meta }
 }
 
 export const kanbanKind: SourceKind<KanbanConfig> = {
@@ -79,9 +83,14 @@ export async function poll(ctx: SourceContext, config: KanbanConfig): Promise<vo
   if (!inboxId) { ctx.report('kanban', { state: 'ready', detail: 'Board has no columns' }); return }
   let received = 0
   for (const card of board.cards ?? []) {
-    if (card.columnId !== inboxId || MIRROR_TAG.test(card.title) || ctx.state.get(KV.kanban.seen(card.id))) continue
-    await ctx.receive(cardTrigger(card))
-    ctx.state.set(KV.kanban.seen(card.id), card.id)
+    // A bumped runCount starts a new cycle: it outranks both the seen mark and a stale [T-] mirror tag.
+    const run = card.recurrence?.enabled ? card.recurrence.runCount ?? 0 : 0
+    if (card.columnId !== inboxId || (run === 0 && MIRROR_TAG.test(card.title))) continue
+    const mark = ctx.state.get(KV.kanban.seen(card.id))
+    // Legacy marks store the card id and cover only its first (run 0) receipt.
+    if (mark === String(run) || (run === 0 && mark === card.id)) continue
+    await ctx.receive(cardTrigger(card, run))
+    ctx.state.set(KV.kanban.seen(card.id), String(run))
     received++
   }
   ctx.report('kanban', { state: 'ready', detail: `Watching ${board.cards?.length ?? 0} cards` + (received ? `, ${received} new` : '') })

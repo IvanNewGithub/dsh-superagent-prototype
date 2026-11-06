@@ -2,7 +2,7 @@
 import { copyFile, mkdir } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, resolve } from 'node:path'
 import { key, latestReport, ticketStage, type Ticket } from '../core/index.ts'
-import { KV } from '../kv.ts'
+import { KV, type Key } from '../kv.ts'
 import type { Store } from './store.ts'
 
 /** The dedicated workspace holding the shared board; the orchestrator prompt passes the same path as `workspace`. */
@@ -31,6 +31,8 @@ export interface BoardStore {
     executor?: { model?: { provider: string; model: string } | null } }
   get: Store['get']
   set: Store['set']
+  delete: Store['delete']
+  keys: Store['keys']
 }
 
 /** Calls one kanban tool against the shared board workspace; undefined when dsh-kanban is not installed. */
@@ -165,6 +167,17 @@ export class BoardMirror {
     const card = view.cards?.find(card => card.id === linked)
       ?? view.cards?.find(card => card.id === this.originCard(ticket))
       ?? view.cards?.find(card => card.title.includes(tag))
+    // A card no longer carrying this ticket's tag has left its ownership: another ticket's tag means it was
+    // adopted, and an ended ticket's card sitting in the inbox means a new (possibly recurring) cycle started.
+    // Release the link instead of dragging the card back to this ticket's stage column.
+    if (card && !card.title.includes(tag)) {
+      const foreignTicket = /\[T-[0-9a-f]{6,}\]/i.test(card.title)
+      const requeued = !!ticket.ended && card.columnId === view.columns[0]?.id
+      if (foreignTicket || requeued) {
+        if (linked === card.id) this.store.delete(KV.board.card(ticket.id))
+        return
+      }
+    }
     // The label must exist before any card call references it, whether the card is created or adopted.
     if (label && !view.labels?.some(item => item.name === label)) await this.call('kanban_add_label', { name: label })
     if (!card) {
@@ -177,6 +190,12 @@ export class BoardMirror {
     // A card the ticket did not create (one a person or the main Session filed on the board) is adopted once, noting the ticket and its Session.
     if (!linked) {
       this.store.set(KV.board.card(ticket.id), card.id)
+      // A recurring card's previous ticket keeps a stale link to the same card; adoption clears it so the
+      // old mirror can never fight the new cycle for the column or the title.
+      for (const name of this.store.keys(KV.board.card.prefix)) {
+        if (name === KV.board.card(ticket.id)) continue
+        if (this.store.get(name as Key<string>) === card.id) this.store.delete(name)
+      }
       await this.call('kanban_add_comment', { id: card.id, content: this.link(ticket) })
     }
     if (columnId && card.columnId !== columnId) await this.call('kanban_move_card', { id: card.id, columnId })

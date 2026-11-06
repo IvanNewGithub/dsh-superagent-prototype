@@ -44,7 +44,7 @@ const stubStore = (current: Ticket): BoardStore & { saved: Ticket[] } => ({
   triggers: { get: () => ({ id: 'x', source: 'github', threads: [], actor: { source: 'github', id: 'u' }, human: true, at: '', text: '', meta: {} }) },
   settings: () => ({ sources: { github: { enabled: true, config: { repository: 'owner/parserrust' } } },
     executor: { model: { provider: 'omnirouterv3', model: 'gemini-4-argon' } } }),
-  get: () => undefined, set: () => {},
+  get: () => undefined, set: () => {}, delete: () => {}, keys: () => [],
 })
 
 const settled = () => new Promise(resolve => setTimeout(resolve, 0))
