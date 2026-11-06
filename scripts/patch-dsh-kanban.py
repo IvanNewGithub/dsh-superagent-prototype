@@ -376,6 +376,42 @@ LOCALE = [
 ]
 
 
+SERVER4 = [
+    ('writeFileSync import',
+     "import { stat } from 'node:fs/promises'",
+     """import { stat } from 'node:fs/promises'
+import { writeFileSync } from 'node:fs'"""),
+
+    ('web url probe',
+     """  ctx.inject(['connection'], (routeCtx) => routeCtx.connection.fetch.register({
+    path: '/api/kanban/image/upload',
+    methods: ['POST'],
+    requestBody: 'streaming',
+    fetch: imageHttpHandler,
+  }))""",
+     """  ctx.inject(['connection'], (routeCtx) => routeCtx.connection.fetch.register({
+    path: '/api/kanban/image/upload',
+    methods: ['POST'],
+    requestBody: 'streaming',
+    fetch: imageHttpHandler,
+  }))
+
+  // Export the authenticated web URL once the listener binds (token is process-scoped).
+  ctx.inject(['connection', 'webServer'], (c) => {
+    const write = () => {
+      const port = c.webServer.port
+      if (!port) return false
+      writeFileSync('/tmp/dsh-web-url.txt', `${c.connection.authenticatedUrl(`${c.webServer.protocol}//127.0.0.1:${port}/`)}\\n`)
+      return true
+    }
+    if (write()) return
+    const timer = setInterval(() => { if (write()) clearInterval(timer) }, 500)
+    setTimeout(() => clearInterval(timer), 30_000).unref()
+    return () => clearInterval(timer)
+  })"""),
+]
+
+
 def main():
     index, client = PLUGIN / 'index.js', PLUGIN / 'lib/client.js'
     for path in (index, client):
@@ -385,6 +421,7 @@ def main():
     patch(index, 'project: str(a.project', SERVER)
     patch(index, 'fileTexts', SERVER2)
     patch(index, 'repairBoardText', SERVER3)
+    patch(index, 'dsh-web-url.txt', SERVER4)
     patch(client, 'fieldProject', CLIENT)
     patch(client, 'Russian dictionary', LOCALE)
 
