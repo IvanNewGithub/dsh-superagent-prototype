@@ -91,6 +91,112 @@ SERVER = [
           title: { type: 'string', description: `New title (optional; max ${TITLE_LIMIT} chars)` },"""),
 ]
 
+# --------------------------------------------------------------------------- server: workspace resolution, shared-file consistency (v1.11.0)
+# Stock 1.11.0 resolves the board only from the calling session's cwd and keys in-memory boards by workspace id.
+# That breaks the superagent twice: the mirror calls tools without a session (workspace arg ignored), and the
+# orchestrator's cwd is ~/.dsh/state/superagent so its kanban_* calls hit the wrong board file — the model then
+# rewrites .dsh-kanban.json by hand and the cached in-memory board never sees the card. These edits make the
+# `workspace`/`workspaceId` tool args authoritative, share one board per file, and re-read the file when it
+# changed outside this plugin (external writes become visible instead of being clobbered on next save).
+
+SERVER2 = [
+    ('boards keyed by file path',
+     "const workspaceKey = (workspace) => String(workspace.id || workspace.path)",
+     "const workspaceKey = (workspace) => String(workspace.path || workspace.id)"),
+
+    ('file text tracking map',
+     """const boards = new Map() // workspaceId -> { columns, labels, cards }
+  const boardLoads = new Map()""",
+     """const boards = new Map() // workspaceId -> { columns, labels, cards }
+  const fileTexts = new Map() // workspaceKey -> board file text last read or written here; a mismatch means the file was edited externally
+  const boardLoads = new Map()"""),
+
+    ('boardOf external-change reload',
+     """    const existing = boards.get(key)
+    if (existing) return existing""",
+     """    const existing = boards.get(key)
+    if (existing) {
+      const fs = getFs()
+      const target = await targetOf(workspace)
+      if (fs && target) {
+        try {
+          const text = await fs.readText(target)
+          if (text !== fileTexts.get(key)) {
+            boards.delete(key)
+            boardLoads.delete(key)
+            return boardOf(workspace, session)
+          }
+        } catch (err) { /* an unreadable board file keeps the in-memory board */ }
+      }
+      return existing
+    }"""),
+
+    ('load records file text',
+     """          const text = await fs.readText(target)
+          const parsed = parseBoardText(text)""",
+     """          const text = await fs.readText(target)
+          fileTexts.set(key, text)
+          const parsed = parseBoardText(text)"""),
+
+    ('save records file text',
+     """    try {
+      await fs.writeText(
+        target,
+        JSON.stringify({
+          schemaVersion: SCHEMA_VERSION,
+          completedColumnId: board.completedColumnId,
+          columns: board.columns,
+          labels: board.labels,
+          cards: board.cards,
+          activities: Array.isArray(board.activities) ? board.activities : [],
+        }),
+        undefined,
+        undefined,
+        writePolicyFor(workspace, session),
+      )
+      return true""",
+     """    try {
+      const body = JSON.stringify({
+        schemaVersion: SCHEMA_VERSION,
+        completedColumnId: board.completedColumnId,
+        columns: board.columns,
+        labels: board.labels,
+        cards: board.cards,
+        activities: Array.isArray(board.activities) ? board.activities : [],
+      })
+      await fs.writeText(
+        target,
+        body,
+        undefined,
+        undefined,
+        writePolicyFor(workspace, session),
+      )
+      fileTexts.set(key, body)
+      return true"""),
+
+    ('workspace arg honored',
+     """  const runTool = async (method, args, exec) => {
+    const workspace = await workspaceOfExec(exec)""",
+     """  const workspaceOfArgs = async (args) => {
+    const wid = args && typeof args.workspaceId === 'string' ? args.workspaceId.trim() : ''
+    if (wid) { const found = workspaceOfId(wid); if (found) return found }
+    const path = args && typeof args.workspace === 'string' ? args.workspace.trim() : ''
+    if (!path) return null
+    const registry = getWorkspaceRegistry()
+    if (registry) {
+      try {
+        const resolved = await registry.resolveByPath(path)
+        if (resolved) return resolved
+      } catch (err) {
+        console.log('dsh-kanban: Failed to resolve workspace arg: ' + ((err && err.message) || err))
+      }
+    }
+    return { id: 'cwd:' + path, path, title: path }
+  }
+  const runTool = async (method, args, exec) => {
+    const workspace = (await workspaceOfArgs(args)) || (await workspaceOfExec(exec))"""),
+]
+
 # --------------------------------------------------------------------------- client: lib/client.js (v1.11.0)
 # `Ya2`/`wa2`/`Za2`/`Ra2` are unused identifiers inside the Hp dialog and Om board scopes — safe local bindings.
 # Hp identifiers: x=t(), y=draft, $=setDraft, b=useId, te/P=disabled, ut=Label, Zr=Select,
@@ -199,6 +305,7 @@ def main():
             print(f'{path} missing — is @alpacachen/dsh-kanban installed?', file=sys.stderr)
             sys.exit(1)
     patch(index, 'project: str(a.project', SERVER)
+    patch(index, 'fileTexts', SERVER2)
     patch(client, 'fieldProject', CLIENT)
     patch(client, 'Russian dictionary', LOCALE)
 

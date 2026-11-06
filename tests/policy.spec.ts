@@ -255,6 +255,7 @@ describe('settings migration', () => {
       policy: { rules: [], sources: { feishu: { allowed: [{ id: MEMBER, name: 'A' }], admission: {} }, github: { allowed: [{ id: 'a' }], admission: {} } } },
       eval: { mode: 'auto', timeoutSeconds: 90, model: { provider: 'p', model: 'm' } },
       executor: { model: null, maxWorkers: 5, directory: '', prepare: '', blockedCommands: [] },
+      clef: { mode: 'off', url: 'http://151.244.228.118:20129/v3/systemone', apiKeyEnv: 'OMNIROUTERV3_API_KEY', model: 'Clef', timeoutMs: 10000, confidence: 0.9 },
     })
     expect(migrateSettings(migrated)).toEqual(migrated)
   })

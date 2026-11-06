@@ -7,6 +7,7 @@ import { EvalStatus } from './eval.tsx'
 import { ExecutionStatus } from './execution.tsx'
 import { ticketMark } from './marks.ts'
 import { GLOSSARY, GLOSSARY_VALUES, en, zh, type DshSuperagentKey } from './locales.ts'
+import { ru } from './locales-ru.ts'
 import { OverviewPage } from './overview.tsx'
 import { PanelProvider, usePanel, usePanelData } from './provider.tsx'
 import { HOME, TABS, initialLocation, lastSettingsGroup, remember, routeLabel, settingsRoute, type Location, type Route,
@@ -26,15 +27,17 @@ export interface AppProps {
 
 function Glossary({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { t } = usePanel()
-  const chinese = t('tab.overview') === zh['tab.overview']
-  const [own, other] = chinese ? [zh, en] : [en, zh]
+  const lang = t('lang')
+  const [own, other] = lang === 'zh' ? [zh, en] : lang === 'ru' ? [ru, en] : [en, zh]
+  const ownLabel = lang === 'zh' ? 'glossaryChinese' : lang === 'ru' ? 'glossaryRussian' : 'glossaryEnglish'
+  const otherLabel = lang === 'zh' ? 'glossaryEnglish' : lang === 'ru' ? 'glossaryEnglish' : 'glossaryChinese'
   const heading = (group: keyof typeof GLOSSARY) => t(group === 'roles' ? 'glossaryGroup.roles' : `tab.${group}`)
   return <Modal className="dt-glossary-modal" open={open} onClose={onClose} title={t('glossary')} closeLabel={t('close')}
     description={t('glossaryIntro')} footer={<Button variant="primary" onClick={onClose}>{t('close')}</Button>}>
     <div className="dt-glossary-body">
       <table className="dt-glossary">
         <thead><tr>
-          <th>{t(chinese ? 'glossaryChinese' : 'glossaryEnglish')}</th><th>{t(chinese ? 'glossaryEnglish' : 'glossaryChinese')}</th>
+          <th>{t(ownLabel)}</th><th>{t(otherLabel)}</th>
           <th>{t('glossaryMeaning')}</th>
         </tr></thead>
         {Object.entries(GLOSSARY).map(([group, keys]) => <tbody key={group}>

@@ -227,6 +227,15 @@ export class Engine {
   handback(ticketId: string, triggerId: string, reason: string): boolean {
     return this.repo.atomic(() => this.evals.handback(ticketId, triggerId, reason))
   }
+  /** Merge keys into a stored Trigger's `meta` — classifier annotations the Executor reads later, such as a suggested `project` or `model`. Unknown triggers are skipped. */
+  annotate(triggerId: string, meta: Record<string, unknown>): void {
+    this.repo.atomic(() => {
+      const trigger = this.repo.triggers.get(triggerId)
+      if (!trigger) return
+      trigger.meta = { ...trigger.meta, ...meta }
+      this.repo.triggers.save(trigger)
+    })
+  }
   /**
    * Record a report on an open ticket's current Assignment. Its question for a person (`attention`) is asked, kept, or
    * cleared (`null` or a `ready` report), and a replaced attention question whose reply has not been sent yet is withdrawn
@@ -260,7 +269,7 @@ export class Engine {
 /** What Sources ask and tell the Engine. */
 export type EngineForSources = Pick<Engine, 'receive' | 'bindThread' | 'threadClosed'>
 /** What the main Session asks of the Engine. */
-export type EngineForMainSession = Pick<Engine, 'candidate' | 'candidateDelivered' | 'decide' | 'attach' | 'reply' | 'requestStatus' | 'note'>
+export type EngineForMainSession = Pick<Engine, 'candidate' | 'candidateDelivered' | 'decide' | 'attach' | 'reply' | 'requestStatus' | 'note' | 'annotate'>
 /** What people ask of the Engine, through the panel or the main Session. */
 export type EngineForPeople = Pick<Engine, 'stopTicket' | 'retryTicket' | 'reevaluate' | 'unsubscribe' | 'dismiss'>
 /** What Settings tells the Engine. */

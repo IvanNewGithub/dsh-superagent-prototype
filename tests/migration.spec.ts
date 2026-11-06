@@ -245,7 +245,7 @@ it('writes a prompt version saved before the team sections in them, keeping its 
   const prompts = new Prompts(store, () => 100000, () => undefined, () => true)
   const { config } = prompts.version(3)
   expect(config.communication).toBe(defaultPrompts().communication)
-  expect(config.delivery).toContain('it changes fewer than 350 lines (additions plus deletions);')
+  expect(config.delivery).toContain('он меняет меньше 350 строк (добавленные плюс удалённые);')
   expect(config.delivery).not.toContain('fewer than 200 lines')
   // Guides that are now fixed or built-in are gone; the team's own skills stay, in current names.
   expect(Object.keys(config.skills)).toEqual(['identities', 'notes'])
@@ -278,8 +278,8 @@ it('writes the removed auto-merge threshold and member identities into the promp
   const prompts = new Prompts(store, () => 100000, () => undefined, () => true)
   const migrated = prompts.current()
   expect(migrated).toMatchObject({ revision: 1, previousRevision: 0, source: 'settings-migration' })
-  expect(migrated.config.delivery).toContain('it changes fewer than 350 lines (additions plus deletions);')
-  expect(migrated.config.skills.identities).toContain('- Alice (Feishu ou_alice) is @alice on GitHub')
+  expect(migrated.config.delivery).toContain('он меняет меньше 350 строк (добавленные плюс удалённые);')
+  expect(migrated.config.skills.identities).toContain('- Alice (Feishu ou_alice) — это @alice на GitHub')
   expect(migrated.config.skills.identities).not.toContain('Bob')
   expect(store.get('settings-before-9')).toBeUndefined()
   store.close()
@@ -290,7 +290,7 @@ it('writes the removed auto-merge threshold and member identities into the promp
   const own = opened({ 'settings-before-9': { policy: { autoMergeLineLimit: 80 } }, 'prompt-revision': 1,
     'prompt-version:1': { revision: 1, previousRevision: 0, savedAt: '', source: 'panel', config: { ...defaultPrompts(), delivery: 'Deliver PRs.' } } })
   expect(new Prompts(own, () => 100000, () => undefined, () => true).current().config.delivery)
-    .toBe('Deliver PRs.\nEnable auto-merge only on a PR that changes fewer than 80 lines (additions plus deletions).')
+    .toBe('Deliver PRs.\nВключай auto-merge только для PR, меняющего меньше 80 строк (добавленные плюс удалённые).')
   own.close()
   const done = opened({ 'settings-before-9': before, 'prompt-settings-text': 1 })
   expect(new Prompts(done, () => 100000, () => undefined, () => true).current().revision).toBe(0)

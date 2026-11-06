@@ -1,5 +1,6 @@
 /** Serves paginated context resources to orchestrator_read so large bodies stay out of model prompts until requested. */
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionSummary } from '@deepseek-ai/dsh-api-session-controller'
 import { UserError, key, latestReport, reached, runningAssignment, threadKey, type Ticket, type Trigger } from '../core/index.ts'
 import { batchOf, inputMessage, triggerMessage, workerSessionId } from '../executor/dsh.ts'
 import { readGithub } from '../sources/github-read.ts'
@@ -50,6 +51,8 @@ export const RESOURCES: readonly { name: string; holds: string; executor?: true 
   { name: 'prompt-preview/<id>', holds: 'a composed prompt that orchestrator_prompts_save previewed' },
   { name: 'models', holds: 'model providers, the DSH default and each role\'s model' },
   { name: 'models/<provider>', holds: 'one provider\'s models' },
+  { name: 'projects', holds: 'the DSH workspaces (projects) this profile knows, each with its Sessions, which ticket a worker '
+    + 'Session serves and which Session is this orchestrator' },
   { name: 'feishu/<trigger-id>/…', holds: 'a Feishu original, as the dsh-superagent-feishu skill describes', executor: true },
   { name: 'github/…', holds: 'a GitHub original, as the dsh-superagent-github skill describes', executor: true },
 ]
@@ -198,6 +201,25 @@ const ROUTES: readonly Route[] = [
     const models = (await main(read).context.sessionController.modelCatalog()).groups.find(group => group.id === read.rest)?.models
     if (!models) throw new Error('Unknown model provider')
     return list(read, (offset, count) => models.slice(offset, offset + count))
+  }],
+  ['projects', async read => {
+    const host = main(read)
+    const workspaces = host.context.workspaceRegistry.list()
+    const { items: sessions } = await host.context.sessionController.list({}, read.signal ?? new AbortSignal())
+    const ticketBySession = new Map(host.store.tickets.list().map(ticket => [workerSessionId(ticket.id), ticket.id] as const))
+    const byPath = new Map<string, SessionSummary[]>()
+    for (const session of sessions) {
+      if (session.cwd === undefined) continue
+      const group = byPath.get(session.cwd)
+      if (group === undefined) byPath.set(session.cwd, [session])
+      else group.push(session)
+    }
+    const card = (workspace: { title: string; path: string }) => ({ title: workspace.title, path: workspace.path,
+      sessions: (byPath.get(workspace.path) ?? []).map(({ sessionId, running, updatedAt }) =>
+        ({ session_id: sessionId, running, updated_at: new Date(updatedAt).toISOString(),
+          ...sessionId === host.masterId ? { orchestrator: true } : {},
+          ...ticketBySession.has(sessionId) ? { ticket_id: ticketBySession.get(sessionId) } : {} })) })
+    return list(read, (offset, count) => workspaces.slice(offset, offset + count).map(card))
   }],
   ['feishu/', async read => {
     const source = trigger(read.host, read.rest.split('/')[0]!, read.ticketId)

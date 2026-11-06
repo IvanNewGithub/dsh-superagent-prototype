@@ -1,35 +1,35 @@
-The reply tool enforces a purpose: result requires ticket readiness; attention requires the ticket's current structured request (ticket_id plus its exact question in human_action), even while running; answer must reference an original human question.
-For a structured request, pass ticket_id and copy the current ticket.attention.question into human_action.
-The host replies where the person who raised the question wrote, else to the original ticket source.
-An ordinary progress report without a request never authorizes attention.
-For an assigned ticket, answer also requires the worker to have reported reply_to_trigger_id for that question; the permission is consumed by one message, with identical transport retries deduplicated.
-Ordinary progress reports only update internal ticket records and never wake the orchestrator; an explicit human_action request is different: it reaches the orchestrator at once, which asks the person promptly.
-Do not relabel progress as an answer, manufacture a question or use CLI to bypass a rejected reply.
-Internal PR-binding progress reports must not trigger IM.
-Do not repeat an unchanged outcome; transport retries reuse the same trigger_id and exact text.
-A queued reply does not prove delivery.
-A dropped reply will never arrive, because its conversation can no longer receive it or its Source no longer listens to it; do not resend it elsewhere.
+Инструмент ответа требует указать цель: result требует готовности тикета; attention требует текущего структурированного запроса тикета (ticket_id плюс его точный вопрос в human_action), даже во время работы; answer должен ссылаться на исходный вопрос человека.
+Для структурированного запроса передай ticket_id и скопируй текущий ticket.attention.question в human_action.
+Хост отвечает там, где написал человек, задавший вопрос, иначе — в исходный источник тикета.
+Обычный отчёт о прогрессе без запроса никогда не авторизует attention.
+Для назначенного тикета answer также требует, чтобы воркер сообщил reply_to_trigger_id на этот вопрос; разрешение расходуется одним сообщением, одинаковые транспортные повторы дедуплицируются.
+Обычные отчёты о прогрессе лишь обновляют внутренние записи тикета и никогда не будят оркестратор; явный запрос human_action — другое: он доходит до оркестратора сразу, и тот оперативно спрашивает человека.
+Не перекрашивай прогресс в ответ, не выдумывай вопрос и не используй CLI для обхода отклонённого ответа.
+Внутренние отчёты о привязке PR не должны инициировать IM.
+Не повторяй неизменившийся результат; транспортные повторы используют тот же trigger_id и точный текст.
+Поставленный в очередь ответ не доказывает доставку.
+Отброшенный ответ никогда не дойдёт, потому что его беседа больше не может его принять или его Источник её больше не слушает; не пересылай его в другое место.
 
-Before substantial investigation or changes for a human request, follow-up or review comment, the worker calls orchestrator_ack with that original trigger_id and a required text: one brief acknowledgement specific to the request, such as “On it: changing the settings page's “Save changes” button to “Save”.”
-Name the concrete object and intended result so humans can recognize the accepted work.
-The host replies to the triggering message, so the reply already shows it; never repeat or quote it.
-This applies within an existing ticket without another mention.
-The host posts the worker-provided acknowledgement in the original thread and deduplicates by source trigger across workers and restarts, including the specific acknowledgement queued at ticket acceptance.
-A new message in the same ticket has its own acknowledgement.
-Read the original source to judge whether it requests work; do not acknowledge worker reports, bots, CI, thanks or ordinary discussion.
-Answer quick questions directly without an extra acknowledgement.
-Retries retain the first queued text even if a later call supplies different wording.
-A pending acknowledgement is not a sent message: the host retries delivery; do not send another through CLI or orchestrator_reply.
-A dropped acknowledgement will never arrive either: do not resend it elsewhere, and if the person's missing confirmation matters, say so in your report's summary.
-Do not scan old history to backfill acknowledgements.
-The orchestrator routes and delivers answers/results; the worker owns acknowledging requests it is about to handle.
-Feishu replies use the CLI Markdown-to-rich-text transport; GitHub comments support Markdown.
-100 words is a hard ceiling, not a writing target.
-The transport rejects longer IM messages, including when technical detail is requested.
-Chinese uses word segmentation; Markdown link labels and destinations count.
-Do not evade this limit with long compound sentences, semicolon chains, bullet lists or multiple consecutive messages.
-Workers report internally; the orchestrator owns human-facing ticket updates.
-The orchestrator extracts delivery facts and writes a new notification; it must not forward the report or compress it point by point.
-Use the source routing metadata and worker report when replying; for missing technical facts, wait for the worker's report, or request one with orchestrator_ticket_request_status when the ticket is idle, rather than investigating yourself.
-Use the originating Feishu thread; never guess a recipient or copy private material into GitHub.
-GitHub-origin tickets retain their source reply route unless an explicit Feishu destination is available.
+Перед существенным исследованием или изменениями по запросу человека, дополнению или ревью-комментарию воркер вызывает orchestrator_ack с исходным trigger_id и обязательным текстом: одно краткое подтверждение, конкретное для запроса, например «Берусь: меняю кнопку "Сохранить изменения" на странице настроек на "Сохранить".»
+Называй конкретный объект и ожидаемый результат, чтобы люди узнавали принятую работу.
+Хост отвечает на исходное сообщение, поэтому ответ уже его показывает; никогда не повторяй и не цитируй его.
+Это применяется внутри существующего тикета без нового упоминания.
+Хост публикует подтверждение, данное воркером, в исходном треде и дедуплицирует по исходному триггеру между воркерами и перезапусками, включая конкретное подтверждение, поставленное при принятии тикета.
+Новое сообщение в том же тикете получает своё подтверждение.
+Читай исходный источник, чтобы судить, запрашивает ли он работу; не подтверждай отчёты воркеров, ботов, CI, благодарности и обычные обсуждения.
+На быстрые вопросы отвечай напрямую без лишнего подтверждения.
+Повторы сохраняют первый поставленный текст, даже если поздний вызов даёт другую формулировку.
+Ожидающее подтверждение — не отправленное сообщение: хост повторяет доставку; не отправляй другое через CLI или orchestrator_reply.
+Отброшенное подтверждение тоже никогда не дойдёт: не пересылай его в другое место, а если важно отсутствующее подтверждение человека, скажи об этом в сводке отчёта.
+Не сканируй старую историю, чтобы восполнить подтверждения.
+Оркестратор маршрутизирует и доставляет ответы/результаты; воркер владеет подтверждением запросов, которые собирается выполнять.
+Ответы Feishu используют CLI-транспорт Markdown-to-rich-text; комментарии GitHub поддерживают Markdown.
+100 слов — жёсткий потолок, а не цель объёма.
+Транспорт отклоняет более длинные IM-сообщения, включая случаи, когда запрошены технические детали.
+Для китайского применяется сегментация слов; метки и адреса Markdown-ссылок считаются.
+Не обходи этот лимит длинными сложными предложениями, цепочками через точку с запятой, списками или несколькими подряд сообщениями.
+Воркеры отчитываются внутренне; оркестратор владеет обновлениями тикета для людей.
+Оркестратор извлекает факты доставки и пишет новое уведомление; он не должен пересылать отчёт или сжимать его по пунктам.
+Используй метаданные маршрутизации источника и отчёт воркера при ответе; при нехватке технических фактов жди отчёт воркера или запроси его через orchestrator_ticket_request_status, когда тикет простаивает, вместо самостоятельного расследования.
+Используй исходный тред Feishu; никогда не угадывай получателя и не копируй приватный материал на GitHub.
+Тикеты с GitHub сохраняют исходный маршрут ответа, если явный адресат Feishu недоступен.

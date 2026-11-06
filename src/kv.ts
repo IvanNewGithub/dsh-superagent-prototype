@@ -38,6 +38,10 @@ export const KV = {
     prompts: record<number | null>('prompt-notification'), settings: record<number | null>('settings-notification') },
   /** Per-Source resolved display names mapping a named ID (such as a Feishu chat ID) to its display name. */
   sources: { labels: family<Record<string, string>, [source: string]>('source-labels:') },
+  /** Board mirror: the kanban card ID mirroring each ticket on the shared board, and the last ticket milestone commented on it. */
+  board: { card: family<string, [ticket: string]>('board-card:'), note: family<string, [ticket: string]>('board-note:') },
+  /** Kanban Source: inbox cards already taken into tickets, by card ID. */
+  kanban: { seen: family<string, [card: string]>('kanban-seen:') },
   /**
    * GitHub Source: notification cursor and pending retries; per-Issue/PR read cursor shared by notification and polled reads;
    * per-stream cursor, start times by kind, and ETag; default-branch CI state; and per-PR CI fingerprint and revision (`revision`

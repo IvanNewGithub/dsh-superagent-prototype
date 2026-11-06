@@ -1,5 +1,6 @@
 /**
  * Bilingual UI dictionaries (`[zh, en]`) and glossary groupings, following the domain terms in `docs/001-domain.md`.
+ * Russian lives in `locales-ru.ts`, registered as an extra locale beside these.
  */
 import { USER_ERRORS } from '../core/errors.ts'
 import { SETUP_PROBLEMS } from '../setup.ts'
@@ -399,9 +400,13 @@ const TEXT = {
   defaultModelUnavailable: ['DSH 默认模型暂不可用', 'DSH default model unavailable'],
   modelProvider: ['服务商', 'Provider'],
   modelName: ['模型', 'Model'],
-  modelEffort: ['推理强度（可选）', 'Reasoning effort (optional)'],
+  modelEffort: ['推理强度', 'Reasoning effort'],
   modelInherit: ['继承 DSH 默认值', 'Inherit the DSH default'],
   modelEffortDefault: ['模型默认', 'Model default'],
+  modelEffortUnsupported: ['所选模型不支持设置推理强度', 'The selected model does not support setting a reasoning effort'],
+  modelDefaultTag: ['默认', 'default'],
+  modelReasoning: ['推理', 'Reasoning'],
+  modelNoOptions: ['无匹配项', 'No matches'],
   modelCatalogError: ['无法加载模型建议，仍可填写已知的服务商和模型：{error}', 'Model suggestions are unavailable; known Provider and Model names still work: {error}'],
   historyIntro: ['每次保存记一条；改变策略版本的保存（接单规则、各来源上的策略、接单模式）通知进行中的工单。', 'Each save is one entry; saves that change the Policy version (rules, the Policy on each Source, accept mode) notify open Tickets.'],
   historyItem: ['第 {revision} 次保存 · {source}', 'Save {revision} · {source}'],
@@ -617,6 +622,7 @@ const TEXT = {
   glossaryIntro: ['界面只显示一种语言；文档、代码和工具使用英文术语。', 'The interface shows one language; documents, code and tools use the English terms.'],
   glossaryChinese: ['中文', '中文'],
   glossaryEnglish: ['English', 'English'],
+  glossaryRussian: ['俄语', 'Russian'],
   glossaryMeaning: ['含义', 'Meaning'],
   'term.source': ['来源', 'Source'],
   'term.trigger': ['触发', 'Trigger'],

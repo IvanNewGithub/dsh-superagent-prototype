@@ -14,6 +14,7 @@ import { openKnownSession, SessionNavigationError } from '../navigation.ts'
 import { App } from './app.tsx'
 import { PluginConfig, usePageForm } from './deployment.tsx'
 import { en, zh } from './locales.ts'
+import { ru } from './locales-ru.ts'
 import type { T } from './text.ts'
 
 type ClientContext = Context & { sessions: ISessions }
@@ -27,11 +28,11 @@ function HammerIcon({ size }: SidebarPanelIconOwnerProps) {
   </svg>
 }
 
-/** Mounted panel wrapper; cancels any pending Session navigation when a new one starts or the panel unmounts. */
-function Mounted({ ctx, t }: { ctx: ClientContext; t: T }) {
+/** Opens a Session by ID through the workspace host. */
+function useOpenSession(ctx: ClientContext, t: T) {
   const pending = useRef<AbortController>(undefined)
   useEffect(() => () => { pending.current?.abort() }, [])
-  const openSession = useCallback(async (id: string) => {
+  return useCallback(async (id: string) => {
     pending.current?.abort()
     const request = new AbortController(); pending.current = request
     try {
@@ -41,6 +42,11 @@ function Mounted({ ctx, t }: { ctx: ClientContext; t: T }) {
       throw error
     }
   }, [ctx, t])
+}
+
+/** Mounted panel wrapper; cancels any pending Session navigation when a new one starts or the panel unmounts. */
+function Mounted({ ctx, t }: { ctx: ClientContext; t: T }) {
+  const openSession = useOpenSession(ctx, t)
   const form = usePageForm(ctx.get('configForms')?.get<Record<string, unknown>>(ENTRY))
   return <App t={t} openSession={openSession} deploymentForm={form} />
 }
@@ -48,7 +54,11 @@ function Mounted({ ctx, t }: { ctx: ClientContext; t: T }) {
 export const inject = ['slots', 'locale', 'sessions', 'uiWorkspace']
 /** Registers the panel, sidebar icon, and Plugin Manager config view; `configForms` is optional (without it, machine settings are read-only). */
 export function apply(ctx: ClientContext): void {
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-superagent: dictionaries')
+  ctx.effect(() => {
+    const dispose = ctx.locale.register(NS, { zh, en })
+    const disposeRu = ctx.locale.register(NS, 'ru', ru)
+    return () => { dispose(); disposeRu() }
+  }, 'dsh-superagent: dictionaries')
   const t = ctx.locale.bind(NS)
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID, locale: NS, inject: () => ({}) },
     (props: { t: T }) => <Mounted ctx={ctx} t={props.t} />))

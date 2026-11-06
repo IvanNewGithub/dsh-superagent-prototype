@@ -85,6 +85,16 @@ export const EvalConfigSchema = z.object({
   timeoutSeconds: z.number().int().min(LIMITS.evalTimeoutSeconds.min).max(LIMITS.evalTimeoutSeconds.max).default(120),
   model: RoleModelSchema.nullable().default(null),
 }).strict()
+/** Clef classifier settings: endpoint, credentials env name, and the confidence enforce mode requires to skip an LLM eval. */
+export const ClefConfigSchema = z.object({
+  mode: z.enum(['off', 'shadow', 'enforce']).default('off'),
+  url: z.string().trim().min(1).default('http://151.244.228.118:20129/v3/systemone'),
+  apiKeyEnv: z.string().trim().min(1).default('OMNIROUTERV3_API_KEY'),
+  model: z.string().trim().min(1).default('Clef'),
+  timeoutMs: z.number().int().min(500).max(60000).default(10000),
+  confidence: z.number().min(0).max(1).default(0.9),
+}).strict()
+export type ClefConfig = z.infer<typeof ClefConfigSchema>
 const CommandNameSchema = z.string().regex(/^[A-Za-z0-9._-]+$/).refine(name => name !== '.' && name !== '..', 'Not a command name')
   .refine(name => !WORKER_COMMANDS.includes(name), `${WORKER_COMMANDS.join(', ')} cannot be blocked`)
 /** Executor settings: worker model, concurrency, ticket directory root (empty defaults to `<stateDir>/work`), `prepare` command, and blocked commands. */
@@ -102,9 +112,10 @@ export const SettingsSchema = z.object({
   policy: PolicyConfigSchema.default(() => PolicyConfigSchema.parse({})),
   eval: EvalConfigSchema.default(() => EvalConfigSchema.parse({})),
   executor: ExecutorConfigSchema.default(() => ExecutorConfigSchema.parse({})),
+  clef: ClefConfigSchema.default(() => ClefConfigSchema.parse({})),
 }).strict()
 export type Settings = z.infer<typeof SettingsSchema>
-export type SettingsBlock = 'policy' | 'eval' | 'executor' | `source:${string}`
+export type SettingsBlock = 'policy' | 'eval' | 'executor' | 'clef' | `source:${string}`
 export type SettingsSave = SettingsBlock | 'pause'
 export type SettingsOrigin = 'panel' | 'tool' | 'sync'
 

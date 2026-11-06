@@ -14,6 +14,8 @@ import { SetupError, type SetupProblem } from '../setup.ts'
 import { UserError, type EngineForPeople, type Ticket } from '../core/index.ts'
 import type { Deployment, Machine } from '../deployment.ts'
 import type { DshExecutor } from '../executor/dsh.ts'
+import { workerSessionId } from '../executor/dsh.ts'
+import { KV, type Key } from '../kv.ts'
 import type { Health } from '../sources/host.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
 import type { Sessions } from './sessions.ts'
@@ -48,6 +50,8 @@ export interface HttpHost {
   readonly setupProblem?: SetupProblem | undefined
   readonly feishuProblem?: SetupProblem | undefined
   configured(): boolean
+  /** Calls a dsh-kanban board tool against the shared board; resolves to undefined when the plugin is not installed. */
+  board(name: string, args: Record<string, unknown>): Promise<unknown>
   links(): LinkTarget
   ticketEnvironment(ticket: Ticket): Variable[]
   checkSetup(): void
@@ -109,6 +113,24 @@ export function stateView(runtime: HttpHost) {
     masterId: runtime.masterId, paused: settings.paused, health: runtime.health }
 }
 const views = (runtime: HttpHost): ViewHost => ({ store: runtime.store, sources: runtime.sources, links: runtime.links() })
+interface BoardCardSummary { id: string; columnId: string; title: string; label?: string | null; priority?: string | null; commentCount?: number
+  project?: string | null; model?: string | null }
+/** The sidebar board's view model: the shared kanban board plus each mirrored card's Ticket and worker Session IDs. */
+export interface BoardView { installed: boolean; columns: { id: string; title: string }[];
+  labels: { name: string; color?: string }[]; cards: (BoardCardSummary & { ticketId?: string; sessionId?: string })[] }
+/** The shared kanban board enriched with each mirrored card's Ticket and worker Session IDs for the sidebar board view. */
+async function boardView(runtime: HttpHost): Promise<BoardView> {
+  const result = await runtime.board('kanban_get', {}) as { board?: { columns?: { id: string; title: string }[];
+    labels?: { name: string; color?: string }[]; cards?: BoardCardSummary[] } } | undefined
+  const board = result?.board
+  const ticketByCard = new Map(runtime.store.keys(KV.board.card)
+    .map(name => [runtime.store.get(name as Key<string>)!, name.slice(KV.board.card.prefix.length)] as const))
+  return { installed: !!board, columns: board?.columns ?? [], labels: board?.labels ?? [],
+    cards: (board?.cards ?? []).map(card => {
+      const ticketId = ticketByCard.get(card.id)
+      return { ...card, ...(ticketId ? { ticketId, sessionId: workerSessionId(ticketId) } : {}) }
+    }) }
+}
 const setupState = (runtime: HttpHost): SetupState => ({ deployment: runtime.configured() ? runtime.deployment : undefined,
   problem: runtime.setupProblem, feishuProblem: runtime.feishuProblem })
 export type StateView = ReturnType<typeof stateView>
@@ -145,7 +167,7 @@ const DecisionsQuery = z.object({ kind: z.string().default(''), window: z.litera
 const count = z.coerce.number().int().nonnegative()
 const PromptsQuery = z.object({ revision: count.optional(), offset: count.default(0) })
 const SourceBlock = z.templateLiteral(['source:', z.string().regex(/^[a-z][a-z0-9-]*$/)])
-const SettingsBlockSchema = z.union([z.enum(['policy', 'eval', 'executor']), SourceBlock])
+const SettingsBlockSchema = z.union([z.enum(['policy', 'eval', 'executor', 'clef']), SourceBlock])
 const SaveRequest = z.object({ value: z.unknown(), revision: z.number().int().nonnegative() })
 
 function routes(runtime: HttpHost): Routes {
@@ -154,6 +176,13 @@ function routes(runtime: HttpHost): Routes {
   const promptBody = (input: { body: (maxBytes?: number) => Promise<unknown> }) => input.body(4 * runtime.machine.promptMaxChars.get() + 4096)
   return {
     'GET state': () => stateView(runtime),
+    'GET board': () => boardView(runtime),
+    'POST board': async ({ body }) => {
+      const request = z.object({ title: z.string().min(1).max(200), note: z.string().max(6000).optional(),
+        project: z.string().max(400).optional(), model: z.string().max(200).optional() }).parse(await body())
+      const result = await runtime.board('kanban_add_card', request) as { cardId?: string } | undefined
+      return result ? { installed: true, added: result.cardId } : { installed: false }
+    },
     'GET overview': () => overview(views(runtime), runtime.health, policyVersion(store.settings()),
       executorLoad(store, runtime.executor.activeCount()), runtime.setupProblem ?? runtime.feishuProblem),
     'GET search': ({ query }) => search(views(runtime), query.q ?? '', runtime.sourceLinks),

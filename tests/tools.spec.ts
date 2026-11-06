@@ -93,7 +93,7 @@ it('saves with the prompt save tool an override without its base, refuses a part
 
 it('keeps the main Session\'s resources from an Executor Session, which lists only its own', async () => {
   const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
-  for (const resource of ['tickets', 'triggers', 'threads', 'decisions', 'settings', 'prompts', 'models']) {
+  for (const resource of ['tickets', 'triggers', 'threads', 'decisions', 'settings', 'prompts', 'models', 'projects']) {
     await expect(h.runTool(sessionId, 'orchestrator_read', { resource })).rejects.toThrow('belongs to the main Session')
   }
   expect(await h.runTool(sessionId, 'orchestrator_read', { resource: `ticket/${ticket.id}` })).toMatchObject({ ticket_id: ticket.id })
@@ -102,6 +102,22 @@ it('keeps the main Session\'s resources from an Executor Session, which lists on
   const offered = registered.description + registered.parameters.properties.resource.description
   for (const { name, executor } of RESOURCES) expect(offered.includes(`${name}:`), name).toBe(!!executor)
   expect(offered).not.toMatch(/preview/i)
+})
+
+it('lists the profile\'s workspaces with their Sessions, marking the orchestrator and ticket workers', async () => {
+  const { ticket } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+  h.workspaces.push({ id: 'w1', path: '/work/app', title: 'app' }, { id: 'w2', path: '/work/lib', title: 'lib' })
+  h.sessionSummaries.push(
+    { sessionId: h.runtime.masterId, cwd: '/work/app', running: true, blank: false, agentAvailable: true, updatedAt: 1000 },
+    { sessionId: `worker-${ticket.id}`, cwd: '/work/lib', running: false, blank: false, agentAvailable: false, updatedAt: 2000 },
+    { sessionId: 'unbound', running: false, blank: true, agentAvailable: false, updatedAt: 500 })
+  const { items } = await h.runTool(h.runtime.masterId, 'orchestrator_read', { resource: 'projects' }) as {
+    items: { title: string; path: string; sessions: Record<string, unknown>[] }[] }
+  const at = (title: string) => items.find(item => item.title === title)
+  expect(at('app')?.sessions).toEqual([
+    { session_id: h.runtime.masterId, running: true, updated_at: new Date(1000).toISOString(), orchestrator: true }])
+  expect(at('lib')?.sessions).toEqual([
+    { session_id: `worker-${ticket.id}`, running: false, updated_at: new Date(2000).toISOString(), ticket_id: ticket.id }])
 })
 
 it('answers every routing tool in one shape: the decision it recorded, why, and the ticket card', async () => {
@@ -284,7 +300,7 @@ it('previews a prompt configuration without saving it, and saves one only agains
     const page = await read(preview.previews[1]!.read, { offset, limit: 8000 }) as { text: string; next_offset: number | null }
     text += page.text; offset = page.next_offset
   }
-  expect(text).toContain('## Ticket scope\nFinish what was asked.')
+  expect(text).toContain('## Область тикета\nFinish what was asked.')
   expect(h.runtime.prompts.current().revision).toBe(0)
   await expect(save({ config })).rejects.toThrow('baseRevision')
   expect(await save({ config, baseRevision: 0 })).toMatchObject({ revision: 1 })

@@ -1,10 +1,11 @@
 /** Shared settings context, block draft hook, form controls, Source schema field renderer, and configuration history. */
-import { cloneElement, createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement,
-  type ReactNode } from 'react'
+import { cloneElement, createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState,
+  type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import type { ApiResponse } from '../app/api.ts'
 import type { FieldSpec, Localized } from '../sources/kind.ts'
 import { usePoll, type HistoryView, type Settings, type SettingsView, type SourceView } from './api.ts'
-import { Button, DisclosureRow, Icon, InfoTip, Input, SegmentedControl, Switch } from './controls.tsx'
+import { Button, DisclosureRow, Icon, InfoTip, Input, SegmentedControl, Switch, Tag } from './controls.tsx'
 import { useDraft } from './draft.tsx'
 import { useAction, usePanel, usePanelData } from './provider.tsx'
 import { settingsRoute } from './route.ts'
@@ -69,6 +70,135 @@ function SwitchRow({ label, hint, checked,
   </div>
 }
 type RoleModel = Settings['eval']['model']
+
+/** One rich option in a `Combobox` list: searchable `label`, styled `title`, second-line `note`, right-side `tags`. */
+interface ComboOption {
+  value: string
+  label: string
+  title?: ReactNode
+  note?: string
+  tags?: ReactNode
+  group?: string
+  disabled?: boolean
+  /** Custom selection handler; defaults to committing `value`. */
+  pick?: () => void
+}
+
+/**
+ * Editable combobox: the input stays a free text field (catalog membership is not a restriction), the portaled listbox
+ * filters by it and offers rich options. Escape reverts nothing — edits commit live per keystroke like the old datalist.
+ */
+function Combobox({ id, popId, value, placeholder, options, disabled, onCommit }: {
+  id?: string; popId: string; value: string; placeholder: string; options: readonly ComboOption[]; disabled?: boolean
+  onCommit: (text: string) => void
+}) {
+  const { t } = usePanel()
+  const root = useRef<HTMLSpanElement>(null)
+  const pop = useRef<HTMLDivElement>(null)
+  const input = useRef<HTMLInputElement>(null)
+  const suppress = useRef(false)
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [active, setActive] = useState(-1)
+  const [pos, setPos] = useState<{ top: number; left: number; width: number }>()
+  const close = () => { setOpen(false); setQuery(''); setActive(-1) }
+  const needle = query.trim().toLowerCase()
+  const filtered = needle ? options.filter(option => option.label.toLowerCase().includes(needle)
+    || option.value.toLowerCase().includes(needle)) : [...options]
+
+  const pick = (option: ComboOption) => {
+    if (option.disabled) return
+    if (option.pick) option.pick(); else onCommit(option.value)
+    close()
+    suppress.current = true
+    input.current?.focus()
+  }
+
+  useLayoutEffect(() => {
+    if (!open || !root.current) return
+    const rect = root.current.getBoundingClientRect()
+    const width = Math.max(rect.width, Math.min(400, window.innerWidth - 24))
+    const left = Math.max(12, Math.min(rect.left, window.innerWidth - 12 - width))
+    const top = rect.bottom + 4 + 320 > window.innerHeight && rect.top - 324 > 12 ? rect.top - 324 : rect.bottom + 4
+    setPos({ top, left, width })
+  }, [open])
+  useEffect(() => {
+    if (!open) return
+    const away = (event: Event) => {
+      const target = event.target as Node
+      if (!root.current?.contains(target) && !pop.current?.contains(target)) close()
+    }
+    const reflow = () => close()
+    document.addEventListener('mousedown', away)
+    window.addEventListener('scroll', reflow, true)
+    window.addEventListener('resize', reflow)
+    return () => { document.removeEventListener('mousedown', away)
+      window.removeEventListener('scroll', reflow, true); window.removeEventListener('resize', reflow) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
+  useEffect(() => {
+    if (active >= 0) pop.current?.querySelector('[data-active]')?.scrollIntoView?.({ block: 'nearest' })
+  }, [active])
+
+  const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      if (!open) { setOpen(true); return }
+      const step = event.key === 'ArrowDown' ? 1 : -1
+      setActive(current => {
+        let next = current
+        for (let guard = 0; guard < filtered.length; guard++) {
+          next = (next + step + filtered.length) % filtered.length
+          if (!filtered[next]!.disabled) return next
+        }
+        return current
+      })
+    } else if (event.key === 'Enter' && open && active >= 0 && filtered[active] && !filtered[active]!.disabled) {
+      event.preventDefault(); event.stopPropagation(); pick(filtered[active]!)
+    } else if (event.key === 'Enter' && open) close()
+    else if (event.key === 'Escape' && open) {
+      event.stopPropagation(); close()
+    } else if (event.key === 'Tab') close()
+  }
+
+  const rows: ReactNode[] = []
+  let group: string | undefined
+  filtered.forEach((option, index) => {
+    if (option.group !== undefined && option.group !== group) {
+      group = option.group
+      rows.push(<div key={`g-${group}`} className="dt-combo-group">{group}</div>)
+    }
+    const chosen = option.value === value
+    rows.push(<div key={`${option.value}-${index}`} role="option" aria-selected={chosen} data-value={option.value}
+      data-active={index === active || undefined} data-disabled={option.disabled || undefined}
+      className="dt-combo-option" onMouseDown={event => event.preventDefault()} onClick={() => pick(option)}>
+      <span className="dt-combo-option-top">
+        <span className="dt-combo-option-name">{option.title ?? option.label}</span>
+        <span className="dt-combo-option-side">{option.tags}{chosen && <Icon name="check" size={14} />}</span>
+      </span>
+      {option.note && <span className="dt-combo-option-note">{option.note}</span>}
+    </div>)
+  })
+
+  return <span ref={root} className={`dt-input dt-combo`} data-open={open || undefined} data-disabled={disabled || undefined}>
+    <input ref={input} id={id} role="combobox" aria-expanded={open} aria-controls={open ? `${popId}-pop` : undefined}
+      aria-autocomplete="list"
+      value={value} placeholder={placeholder} disabled={disabled} spellCheck={false}
+      onChange={event => { onCommit(event.target.value); setQuery(event.target.value); setOpen(true) }}
+      onFocus={() => { if (suppress.current) { suppress.current = false; return } if (!disabled) setOpen(true) }}
+      onKeyDown={keyDown} />
+    <button type="button" className="dt-combo-toggle" tabIndex={-1} aria-hidden="true"
+      onMouseDown={event => event.preventDefault()}
+      onClick={() => { if (disabled) return; open ? close() : (setOpen(true), setQuery(''), input.current?.focus()) }}>
+      <Icon name="chevron-down" size={14} />
+    </button>
+    {open && pos && createPortal(<div ref={pop} id={`${popId}-pop`} role="listbox" className="dt-combo-pop"
+      style={{ top: pos.top, left: pos.left, width: pos.width }}>
+      {rows.length ? rows : <div className="dt-combo-empty">{t('modelNoOptions')}</div>}
+    </div>, document.body)}
+  </span>
+}
+
 export function ModelField({ id, value, onChange }: { id: string; value: RoleModel; onChange: (next: RoleModel) => void }) {
   const { t, call } = usePanel()
   const [catalog, setCatalog] = useState<ApiResponse<'GET models'>>()
@@ -79,27 +209,55 @@ export function ModelField({ id, value, onChange }: { id: string; value: RoleMod
     const { provider, model, effort } = { ...current, ...next }
     onChange(provider.trim() || model.trim() || effort.trim() ? { provider, model, ...effort ? { reasoningEffort: effort } : {} } : null)
   }
-  const models = catalog?.groups.find(group => group.id === current.provider.trim())?.models ?? []
+  const providerId = current.provider.trim(), modelId = current.model.trim()
+  const group = catalog?.groups.find(item => item.id === providerId)
+  const groups = providerId && group ? [group] : catalog?.groups ?? []
+  const exact = groups.flatMap(item => item.models).find(item => item.id === modelId)
+  const efforts = exact?.reasoning?.efforts ?? []
+  const effortDisabled = !!exact && !efforts.length
   const fallback = catalog?.default
-  const input = (name: keyof typeof current, label: string, placeholder: string) => <Field label={label}>
-    <Input list={`${id}-${name}s`} spellCheck={false} placeholder={placeholder} value={current[name]}
-      onChange={event => set({ [name]: event.target.value })} />
-  </Field>
+
+  const providerOptions: ComboOption[] = [
+    { value: '', label: t('modelInherit'), title: <em>{t('modelInherit')}</em> },
+    ...(catalog?.groups ?? []).map(item => ({ value: item.id, label: item.name, note: item.id })),
+    ...(catalog?.failures ?? []).map(item => ({ value: item.id, label: item.name, note: item.message, disabled: true })),
+  ]
+  const modelOptions: ComboOption[] = [
+    { value: '', label: t('modelInherit'), title: <em>{t('modelInherit')}</em> },
+    ...groups.flatMap(item => item.models.map(model => ({
+      value: model.id, label: model.name, note: model.description, group: item.name,
+      tags: model.reasoning?.efforts.length ? <Tag tone="info">{t('modelReasoning')}</Tag> : undefined,
+      pick: () => set({ provider: item.id, model: model.id }),
+    }))),
+  ]
+  const effortOptions: ComboOption[] = [
+    { value: '', label: t('modelEffortDefault'), title: <em>{t('modelEffortDefault')}</em> },
+    ...efforts.map(effort => ({
+      value: effort.id, label: effort.name, note: effort.description,
+      tags: exact?.reasoning?.defaultEffort === effort.id ? <Tag tone="neutral">{t('modelDefaultTag')}</Tag> : undefined,
+    })),
+  ]
+
   return <div className="dt-model">
     <Hint>{fallback ? t('defaultModel', { model: `${fallback.provider} / ${fallback.model}${fallback.reasoningEffort
       ? ` · ${fallback.reasoningEffort}` : ''}` }) : t('defaultModelUnavailable')}</Hint>
     {error && <p className="dt-error">{t('modelCatalogError', { error })}</p>}
     <div className="dt-grid3">
-      {input('provider', t('modelProvider'), t('modelInherit'))}{input('model', t('modelName'), t('modelInherit'))}{input('effort',
-        t('modelEffort'), t('modelEffortDefault'))}
+      <Field label={t('modelProvider')}>
+        <Combobox popId={`${id}-provider`} value={current.provider} placeholder={t('modelInherit')}
+          options={providerOptions} onCommit={provider => set({ provider })} />
+      </Field>
+      <Field label={t('modelName')}>
+        <Combobox popId={`${id}-model`} value={current.model} placeholder={t('modelInherit')}
+          options={modelOptions} onCommit={model => set({ model })} />
+      </Field>
+      <Field label={t('modelEffort')} note={effortDisabled ? t('modelEffortUnsupported') : undefined}>
+        <Combobox popId={`${id}-effort`} value={current.effort} placeholder={t('modelEffortDefault')}
+          options={effortOptions} disabled={effortDisabled} onCommit={effort => set({ effort })} />
+      </Field>
     </div>
-    <datalist id={`${id}-providers`}>{catalog?.groups.map(group => <option key={group.id}
-      value={group.id}>{group.name}</option>)}</datalist>
-    <datalist id={`${id}-models`}>{models.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}</datalist>
-    <datalist id={`${id}-efforts`}>
-      {(models.find(model => model.id === current.model.trim())?.reasoning?.efforts ?? []).map(effort => <option key={effort.id}
-        value={effort.id}>{effort.name}</option>)}
-    </datalist>
+    {exact && <div className="dt-model-summary">{group ? `${group.name} / ` : ''}{exact.name}{exact.description
+      ? ` — ${exact.description}` : ''}</div>}
   </div>
 }
 

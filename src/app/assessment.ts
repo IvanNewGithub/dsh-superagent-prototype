@@ -14,6 +14,7 @@ import { relatedTickets } from './cards.ts'
 import { textPage } from './context.ts'
 import { AcknowledgementSchema } from './tools/tool.ts'
 import type { Effects } from './effects.ts'
+import { KIND_CRITERIA, clefAsk, modelQuestion, projectQuestion, type ClefQuestion } from './clef.ts'
 
 /** Schema for a short lowercase kebab-case English ticket worktree name (1–4 words, at most 32 characters). */
 export const WorktreeNameSchema = z.string().max(32).regex(/^[a-z]+(?:-[a-z0-9]+){0,3}$/, 'Use 1–4 short English words in lowercase kebab-case, at most 32 characters').describe('Meaningful short English ticket name, e.g. fix-plan-color. Translate Chinese titles into English; no Chinese, pinyin or generic ticket names. 1–4 lowercase words in kebab-case, at most 32 characters.')
@@ -48,7 +49,7 @@ const NO_CONTEXT = 'This Source gives no Thread context; assess the Trigger\'s o
 /** Host dependencies used by `MasterAssessor`. */
 export interface AssessorHost {
   /** Active evaluations in `Engine` that the assessor reads and decides. */
-  readonly engine: Pick<EngineForMainSession, 'candidate' | 'candidateDelivered' | 'decide'>
+  readonly engine: Pick<EngineForMainSession, 'candidate' | 'candidateDelivered' | 'decide' | 'annotate'>
   readonly commands: Commands
   readonly deployment: Deployment
   /** Durable effect queue through which candidate assessments are delivered. */
@@ -61,6 +62,14 @@ export interface AssessorHost {
   /** Delivers a candidate card to the main Session once per request ID, resolving after the Session receives it. */
   deliver(requestId: string, text: string): Promise<void>
   candidateCard(candidate: Candidate): Promise<Record<string, unknown>>
+  /** DSH workspaces the classifier may suggest as a task's project. */
+  workspaces(): { title: string; path: string }[]
+  /** `provider/model` routes the catalog offers, for the classifier's model question. */
+  modelRoutes(): Promise<string[]>
+  /** Resolves a credential by its environment-variable name: process env first, then the stored DSH credentials. */
+  credential(name: string): Promise<string | undefined>
+  /** Non-fatal classifier diagnostics; Clef failures never block delivery. */
+  warn(message: string): void
 }
 
 /** Schema for bounded context or repository read requests during an active evaluation (`orchestrator_eval_read`). */
@@ -96,12 +105,66 @@ export class MasterAssessor implements Assessor {
     host.effects.handle('assessment', async ({ triggerId }, evalId) => {
       const candidate = this.host.engine.candidate(triggerId)
       if (candidate?.evalId !== evalId) return
+      if (await this.clefGate(candidate)) return
+      if (this.host.engine.candidate(triggerId)?.evalId !== evalId) return
       await this.host.deliver(`candidate:${evalId}`, JSON.stringify({ kind: 'candidate', ...await this.host.candidateCard(candidate) }))
       this.host.engine.candidateDelivered(evalId)
     }, { limit: () => host.paused() ? 0 : 4 })
   }
   /** Enqueues an `assessment` effect to deliver `candidate`'s card to the main Session. */
   request(candidate: Candidate): void { this.host.effects.enqueue('assessment', candidate.evalId, { triggerId: candidate.triggers[0]!.id }) }
+  /** The env var ClefConfig names for its key is missing; warn once, then classify nothing. */
+  private clefKeyWarned = false
+  /**
+   * The Clef admission gate ahead of the candidate card: classifies the trigger, annotates its `meta.clef`, and in
+   * `enforce` mode ignores a confident `junk` without an LLM eval and fills absent `project`/`model` from its triage.
+   * @returns true when the candidate was decided and must not be delivered.
+   */
+  private async clefGate(candidate: Candidate): Promise<boolean> {
+    const config = this.host.settings().clef
+    if (config.mode === 'off') return false
+    const apiKey = await this.host.credential(config.apiKeyEnv)
+    if (!apiKey) {
+      if (!this.clefKeyWarned) { this.clefKeyWarned = true; this.host.warn(`clef: ${config.apiKeyEnv} is not set; the classifier is idle`) }
+      this.host.engine.annotate(candidate.triggers[0]!.id, { clef: { mode: config.mode, skipped: `no ${config.apiKeyEnv}` } })
+      return false
+    }
+    const trigger = candidate.triggers[0]!
+    try {
+      const answers = await clefAsk(config, apiKey, trigger.text, { kind: { type: 'choice', criteria: KIND_CRITERIA } })
+      const kind = answers.kind!
+      const clef: Record<string, unknown> = { mode: config.mode, kind: kind.choice, confidence: kind.confidence }
+      const meta: Record<string, unknown> = { clef }
+      if (config.mode === 'enforce' && kind.choice === 'junk' && (kind.confidence ?? 0) >= config.confidence) {
+        this.host.engine.annotate(trigger.id, meta)
+        this.host.engine.decide(trigger.id, { kind: 'ignore', evalId: candidate.evalId,
+          reason: `clef classified the candidate as ${kind.choice}`, audit: { clef } })
+        return true
+      }
+      if (kind.choice === 'task') {
+        const questions: Record<string, ClefQuestion> = { complexity: { type: 'score', criteria: ['trivial', 'small', 'medium', 'large'] } }
+        const project = projectQuestion(this.host.workspaces())
+        if (project) questions.project = project
+        const model = modelQuestion(await this.host.modelRoutes())
+        if (model) questions.model = model
+        const extra = await clefAsk(config, apiKey, trigger.text, questions)
+        if (extra.complexity?.score !== undefined) clef.complexity = { score: extra.complexity.score, legend: extra.complexity.legend }
+        if (extra.project && extra.project.choice !== 'none') {
+          clef.project = extra.project.choice
+          if (config.mode === 'enforce' && !trigger.meta?.project) meta.project = clef.project
+        }
+        if (extra.model && extra.model.choice !== 'default') {
+          clef.model = extra.model.choice
+          if (config.mode === 'enforce' && !trigger.meta?.model) meta.model = clef.model
+        }
+      }
+      this.host.engine.annotate(trigger.id, meta)
+    } catch (error) {
+      this.host.warn(`clef skipped trigger ${trigger.id}: ${error}`)
+      this.host.engine.annotate(trigger.id, { clef: { mode: config.mode, error: String(error).slice(0, 200) } })
+    }
+    return false
+  }
   /** Whether `evalId` is still the active evaluation for `trigger`. */
   private live(evalId: string, trigger: Trigger): boolean { return this.host.engine.candidate(trigger.id)?.evalId === evalId }
   /** Drop an Eval's context and reads once it finishes; any running load for it discards its result. */

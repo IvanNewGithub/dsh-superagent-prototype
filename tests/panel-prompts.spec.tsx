@@ -47,7 +47,7 @@ it('shows a built-in skill with the CLI notes in the full prompt, editable as a 
   await mount()
   await click(tab(zh.promptViewFull))
   await act(async () => { const select = field<HTMLSelectElement>(zh.promptPreviewTarget); select.value = 'skill/github'; select.dispatchEvent(new Event('change', { bubbles: true })) }); await settle()
-  expect(text()).toContain('## CLI usage')
+  expect(text()).toContain('## Использование CLI')
   expect(all('.dt-preview-part[data-editable] b').map(name => name.textContent)).toEqual([zh['promptPart.skill/github']])
   await click(tab(zh.promptViewEdit))
   for (const name of ['Bad Name', 'github']) {
@@ -154,7 +154,7 @@ it('marks an override whose built-in text an upgrade changed, shows how it chang
   // The change of the built-in text, beside the team's text, which stays, in a region named by the mark.
   const box = () => document.querySelector(`section[aria-label="${zh.promptDefaultUpdated}"]`)
   expect(box()!.textContent).toContain('下面是默认内容的变化。')
-  expect([...box()!.querySelectorAll('del')].map(line => line.textContent)).toEqual(['The old routing.\n'])
+  expect([...box()!.querySelectorAll('del')].map(line => line.textContent)).toEqual(['## dispatch\n', 'The old routing.\n'])
   expect(box()!.querySelectorAll('ins').length).toBeGreaterThan(0)
   expect(field<HTMLTextAreaElement>(zh.promptBody).value).toBe('## dispatch\nOur routing.')
   // Taking the new built-in text drops the override.
@@ -183,8 +183,8 @@ it('shows the team\'s text against the new default when the default it was edite
   // It says the lines are the team's text against the new default, not how the default changed.
   expect(box.textContent).toContain('系统没有记录你编辑时的默认内容；下面是你的文本与新默认内容的对比。')
   expect(box.textContent).not.toContain('下面是默认内容的变化。')
-  expect([...box.querySelectorAll('del')].map(line => line.textContent)).toEqual(['Our routing.\n'])
-  expect([...box.querySelectorAll('ins')].map(line => line.textContent).join('')).toBe(`${dispatch.text.split('\n').slice(1).join('\n')}\n`)
+  expect([...box.querySelectorAll('del')].map(line => line.textContent)).toEqual(['## dispatch\n', 'Our routing.\n'])
+  expect([...box.querySelectorAll('ins')].map(line => line.textContent).join('')).toBe(`${dispatch.text}\n`)
 })
 
 it('keeps both sides\' first overrides when a draft moves onto a version saved meanwhile', async () => {
