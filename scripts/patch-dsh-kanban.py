@@ -197,6 +197,78 @@ SERVER2 = [
     const workspace = (await workspaceOfArgs(args)) || (await workspaceOfExec(exec))"""),
 ]
 
+# --------------------------------------------------------------------------- server: repair image refs (v1.11.0)
+# Agents that write .dsh-kanban.json by hand produce image refs without `bytes`, which stock validation
+# declares corrupt — the board opens empty and a later save would drop every card. The stored attachment
+# always has the data, so the loader refills missing numeric fields from it before giving up on the file.
+
+SERVER3 = [
+    ('repairBoardText helper',
+     """  // Cache initialization promises; publish only after reads, migrations and defaults finish.
+  const boardOf = async (workspace, session) => {""",
+     """  // Externally written cards can carry image refs that lack `bytes` (hand-edited files, agents writing the
+  // file directly). The stored attachment has the data — refill missing fields from it instead of declaring
+  // the whole board corrupt and opening it empty.
+  const repairBoardText = async (text) => {
+    let data
+    try { data = JSON.parse(text) } catch (err) { return null }
+    if (!isObj(data) || !Array.isArray(data.cards)) return null
+    const store = getAttachments()
+    if (!store || typeof store.readImage !== 'function') return null
+    let touched = false
+    for (const card of data.cards) {
+      if (!isObj(card) || !Array.isArray(card.images)) continue
+      for (const image of card.images) {
+        if (!isObj(image) || typeof image.attachmentId !== 'string') continue
+        if (['bytes', 'width', 'height'].every((f) => Number.isSafeInteger(image[f]) && image[f] > 0)) continue
+        try {
+          const stored = await store.readImage(image)
+          const bytes = stored && stored.data ? stored.data.byteLength : undefined
+          if (!Number.isSafeInteger(bytes) || bytes <= 0) continue
+          image.bytes = bytes
+          touched = true
+        } catch (err) { /* an unreadable attachment leaves the ref untouched */ }
+      }
+    }
+    return touched ? JSON.stringify(data) : null
+  }
+
+  // Cache initialization promises; publish only after reads, migrations and defaults finish.
+  const boardOf = async (workspace, session) => {"""),
+
+    ('repaired flag',
+     """      let migrated = false
+      let loadedBoard = false
+      if (fs && target) {
+        try {
+          const text = await fs.readText(target)
+          fileTexts.set(key, text)
+          const parsed = parseBoardText(text)""",
+     """      let migrated = false
+      let loadedBoard = false
+      let repairedBoard = false
+      if (fs && target) {
+        try {
+          const text = await fs.readText(target)
+          fileTexts.set(key, text)
+          let parsed = parseBoardText(text)
+          if (!parsed.ok && parsed.kind !== 'unsupported') {
+            const repaired = await repairBoardText(text)
+            if (repaired) {
+              const reparsed = parseBoardText(repaired)
+              if (reparsed.ok) { parsed = reparsed; repairedBoard = true }
+            }
+          }"""),
+
+    ('save repaired board',
+     """      if (board.labels.length === 0) board.labels = DEFAULT_LABELS.map((l) => ({ ...l }))
+      boards.set(key, board)
+      if (migrated && fs && target) {""",
+     """      if (board.labels.length === 0) board.labels = DEFAULT_LABELS.map((l) => ({ ...l }))
+      boards.set(key, board)
+      if ((migrated || repairedBoard) && fs && target) {"""),
+]
+
 # --------------------------------------------------------------------------- client: lib/client.js (v1.11.0)
 # `Ya2`/`wa2`/`Za2`/`Ra2` are unused identifiers inside the Hp dialog and Om board scopes — safe local bindings.
 # Hp identifiers: x=t(), y=draft, $=setDraft, b=useId, te/P=disabled, ut=Label, Zr=Select,
@@ -306,6 +378,7 @@ def main():
             sys.exit(1)
     patch(index, 'project: str(a.project', SERVER)
     patch(index, 'fileTexts', SERVER2)
+    patch(index, 'repairBoardText', SERVER3)
     patch(client, 'fieldProject', CLIENT)
     patch(client, 'Russian dictionary', LOCALE)
 
