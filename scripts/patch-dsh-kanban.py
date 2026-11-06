@@ -207,27 +207,28 @@ SERVER3 = [
      """  // Cache initialization promises; publish only after reads, migrations and defaults finish.
   const boardOf = async (workspace, session) => {""",
      """  // Externally written cards can carry image refs that lack `bytes` (hand-edited files, agents writing the
-  // file directly). The stored attachment has the data — refill missing fields from it instead of declaring
-  // the whole board corrupt and opening it empty.
+  // file directly). readImage cannot help — it verifies ref.bytes itself — so the size comes from
+  // stat(imageHostPath) instead, which derives the object path from attachmentId alone.
   const repairBoardText = async (text) => {
     let data
     try { data = JSON.parse(text) } catch (err) { return null }
     if (!isObj(data) || !Array.isArray(data.cards)) return null
     const store = getAttachments()
-    if (!store || typeof store.readImage !== 'function') return null
+    if (!store || typeof store.imageHostPath !== 'function') return null
     let touched = false
     for (const card of data.cards) {
       if (!isObj(card) || !Array.isArray(card.images)) continue
       for (const image of card.images) {
         if (!isObj(image) || typeof image.attachmentId !== 'string') continue
+        if (!/^sha256:[a-f0-9]{64}$/.test(image.attachmentId)) continue
+        if (!IMAGE_TYPES.includes(image.mediaType)) continue
         if (['bytes', 'width', 'height'].every((f) => Number.isSafeInteger(image[f]) && image[f] > 0)) continue
         try {
-          const stored = await store.readImage(image)
-          const bytes = stored && stored.data ? stored.data.byteLength : undefined
-          if (!Number.isSafeInteger(bytes) || bytes <= 0) continue
-          image.bytes = bytes
+          const info = await stat(store.imageHostPath(image))
+          if (!Number.isSafeInteger(info.size) || info.size <= 0) continue
+          image.bytes = info.size
           touched = true
-        } catch (err) { /* an unreadable attachment leaves the ref untouched */ }
+        } catch (err) { /* a missing or unreadable object leaves the ref untouched */ }
       }
     }
     return touched ? JSON.stringify(data) : null
@@ -235,6 +236,11 @@ SERVER3 = [
 
   // Cache initialization promises; publish only after reads, migrations and defaults finish.
   const boardOf = async (workspace, session) => {"""),
+
+    ('node:fs/promises import',
+     """import { matchCardSearch } from './search.js'""",
+     """import { matchCardSearch } from './search.js'
+import { stat } from 'node:fs/promises'"""),
 
     ('repaired flag',
      """      let migrated = false
