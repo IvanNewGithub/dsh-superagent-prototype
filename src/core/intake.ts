@@ -28,6 +28,7 @@ export class Intake extends EnginePart {
       return 'filtered'
     }
     this.repo.triggers.save(trigger)
+    this.supersedeCardRun(trigger)
     const keys = trigger.threads.map(threadKey)
     // Track reached tickets and whether they were reached only via context threads (a ticket's own thread makes `context` false).
     const reached = new Map<string, { ticket: Ticket; context: boolean }>()
@@ -59,5 +60,18 @@ export class Intake extends EnginePart {
     for (const ticketId of fanout) this.tickets.wake(ticketId)
     this.emit('trigger.received', { triggerId: trigger.id, threads: trigger.threads.map(threadKey) })
     return 'stored'
+  }
+  /**
+   * A board card's scheduled re-run (`meta.cardId` with `meta.run` over 0) ends the card's still-open earlier run: its
+   * ticket stops as a person-stopped one, so this Trigger assesses as fresh work instead of resuming the stale cycle or
+   * being decided by its worker, and the freed card mirror lets the new run's ticket adopt the card.
+   */
+  private supersedeCardRun(trigger: Trigger): void {
+    const cardId = trigger.meta?.cardId, run = trigger.meta?.run
+    if (typeof cardId !== 'string' || typeof run !== 'number' || run <= 0) return
+    for (const ticket of this.repo.tickets.open()) {
+      if (this.repo.triggers.get(ticket.origin.triggerId)?.meta?.cardId !== cardId) continue
+      this.tickets.end(ticket.id, 'human', 'stopped', this.now(), `Superseded by the card's next scheduled run (${cardId})`)
+    }
   }
 }

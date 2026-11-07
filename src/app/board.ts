@@ -12,7 +12,8 @@ const IMAGE = new Set(['.png', '.jpg', '.jpeg', '.webp'])
 /** Board-workspace directory mirrored image attachments are copied into, since kanban_add_image requires workspace-relative paths. */
 const ASSETS = '.dsh-assets'
 
-interface BoardCard { id: string; columnId: string; title: string; label?: string | null; project?: string | null; model?: string | null }
+interface BoardCard { id: string; columnId: string; title: string; label?: string | null; project?: string | null; model?: string | null;
+  recurrence?: { enabled?: boolean; runCount?: number } | null }
 interface BoardView {
   columns?: { id: string; title: string }[]
   labels?: { name: string }[]
@@ -154,6 +155,12 @@ export class BoardMirror {
     return typeof cardId === 'string' ? cardId : undefined
   }
 
+  /** The recurring run a ticket works: its origin Trigger's run number, or 0 for the card's first cycle. */
+  private runOf(ticket: Ticket): number {
+    const run = this.store.triggers.get(ticket.origin.triggerId)?.meta?.run
+    return typeof run === 'number' ? run : 0
+  }
+
   private async mirror(ticket: Ticket) {
     const view = (await this.call('kanban_get', {}))?.board
     if (!view?.columns?.length) return
@@ -162,22 +169,27 @@ export class BoardMirror {
     const label = this.projectOf(ticket)
     const project = this.projectPath(ticket)
     const model = this.modelOf(ticket)
-    const columnId = view.columns.find(column => column.title === COLUMN[ticketStage(ticket).stage])?.id
     const linked = this.store.get(KV.board.card(ticket.id))
     const card = view.cards?.find(card => card.id === linked)
       ?? view.cards?.find(card => card.id === this.originCard(ticket))
       ?? view.cards?.find(card => card.title.includes(tag))
     // A card no longer carrying this ticket's tag has left its ownership: another ticket's tag means it was
-    // adopted, and an ended ticket's card sitting in the inbox means a new (possibly recurring) cycle started.
-    // Release the link instead of dragging the card back to this ticket's stage column.
+    // adopted, and a card sitting in the inbox means a new cycle started — an ended ticket's always, and a
+    // recurring card's while its earlier ticket is still live until the re-run trigger supersedes it, which
+    // the ticket's older run number marks. Release the link instead of dragging the card back to its column.
     if (card && !card.title.includes(tag)) {
       const foreignTicket = /\[T-[0-9a-f]{6,}\]/i.test(card.title)
-      const requeued = !!ticket.ended && card.columnId === view.columns[0]?.id
+      const staleRun = !!card.recurrence?.enabled && (card.recurrence.runCount ?? 0) > this.runOf(ticket)
+      const requeued = card.columnId === view.columns[0]?.id && (!!ticket.ended || staleRun)
       if (foreignTicket || requeued) {
         if (linked === card.id) this.store.delete(KV.board.card(ticket.id))
         return
       }
     }
+    // A recurring card's run counts as done once its ticket went idle, report or not: between scheduled
+    // runs the card rests in the completion column, which is also where the board's own tick expects it.
+    const idleDone = ticketStage(ticket).stage === 'idle' && !!card?.recurrence?.enabled
+    const columnId = view.columns.find(column => column.title === COLUMN[idleDone ? 'ended' : ticketStage(ticket).stage])?.id
     // The label must exist before any card call references it, whether the card is created or adopted.
     if (label && !view.labels?.some(item => item.name === label)) await this.call('kanban_add_label', { name: label })
     if (!card) {

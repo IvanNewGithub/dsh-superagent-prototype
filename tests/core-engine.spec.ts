@@ -86,6 +86,37 @@ describe('intake', () => {
     expect(h.repo.threads.get('gh:pr-7')).toMatchObject({ pending: ['1'], correlated: ['gh:run-9'] })
     expect(h.repo.threads.get('gh:run-9')).toMatchObject({ pending: [], correlated: ['gh:pr-7'] })
   })
+  it('ends a card\'s still-open earlier run when its scheduled re-run arrives, and assesses it as fresh work', () => {
+    const h = harness()
+    const cardThread = [{ source: 'kanban', id: 'card:k1' }]
+    h.engine.receive(trigger('1', { source: 'kanban', threads: cardThread, meta: { cardId: 'k1' } }))
+    h.pump()
+    const ticketId = h.decide(h.requests.at(-1)!, { kind: 'accept', title: 'Card run', scope: 'small', reason: 'requested', acknowledgement: 'ok' }).ticketId!
+    h.settle()
+    const requests = h.requests.length
+    // The next scheduled run does not resume or feed the open earlier run: it ends it and goes to Eval.
+    expect(h.engine.receive(trigger('2', { source: 'kanban', threads: cardThread, meta: { cardId: 'k1', run: 1 } }))).toBe('stored')
+    expect(h.repo.tickets.get(ticketId)!.ended).toMatchObject({ by: 'human', outcome: 'stopped' })
+    expect(h.repo.triggers.disposition('2')!.fanout).toEqual([])
+    expect(h.repo.threads.get('kanban:card:k1')!.pending).toEqual(['2'])
+    h.pump()
+    expect(h.requests.length).toBe(requests + 1)
+    expect(h.requests.at(-1)!.triggers[0]!.id).toBe('2')
+  })
+  it('still fans a card message without a run number out to the open ticket that decides it', () => {
+    const h = harness()
+    const cardThread = [{ source: 'kanban', id: 'card:k1' }]
+    h.engine.receive(trigger('1', { source: 'kanban', threads: cardThread, meta: { cardId: 'k1' } }))
+    h.pump()
+    const ticketId = h.decide(h.requests.at(-1)!, { kind: 'accept', title: 'Card run', scope: 'small', reason: 'requested', acknowledgement: 'ok' }).ticketId!
+    h.settle()
+    const requests = h.requests.length
+    h.engine.receive(trigger('2', { source: 'kanban', threads: cardThread, meta: { cardId: 'k1' } }))
+    expect(h.repo.tickets.get(ticketId)!.ended).toBeUndefined()
+    expect(h.repo.triggers.disposition('2')!.fanout).toEqual([ticketId])
+    h.pump()
+    expect(h.requests.length).toBe(requests)
+  })
 })
 describe('eval', () => {
   it('ignores at the gate without an assessor when nothing is admissible', async () => {

@@ -16,7 +16,8 @@ function fakeBoard() {
   let seq = 0
   const board = { columns: [{ id: 'c1', title: 'Todo' }, { id: 'c2', title: 'In Progress' }, { id: 'c3', title: 'Review' }, { id: 'c4', title: 'Done' }],
     labels: [] as { name: string }[],
-    cards: [] as { id: string; columnId: string; title: string; label: string | null; project: string | null; model: string | null }[] }
+    cards: [] as { id: string; columnId: string; title: string; label: string | null; project: string | null; model: string | null;
+      recurrence?: { enabled?: boolean } | null }[] }
   const tools: BoardTools = { get: name => {
     if (name === 'kanban_get') return { execute: async () => ({ board }) }
     if (name === 'kanban_add_label') return { execute: async (args) => { calls.push({ tool: name, args }); board.labels.push({ name: String(args.name) }); return { ok: true } } }
@@ -86,6 +87,31 @@ describe('BoardMirror', () => {
     expect(board.cards[0]!.columnId).toBe('c4')
     expect(calls.filter(call => call.tool === 'kanban_add_card')).toHaveLength(1)
     expect(calls.some(call => call.tool === 'kanban_move_card' && call.args.columnId === 'c4')).toBe(true)
+  })
+
+  it('rests a recurring card in the completion column while its ticket idles between runs', async () => {
+    const { calls, board, tools } = fakeBoard()
+    board.cards.push({ id: 'k9', columnId: 'c2', title: 'Nightly audit', label: null, project: null, model: null, recurrence: { enabled: true } })
+    board.cards.push({ id: 'k10', columnId: 'c2', title: 'Plain task', label: null, project: null, model: null })
+    const idle = (id: string) => ticket({ id, title: 'Nightly audit',
+      assignments: [assignment({ report: { state: 'waiting', summary: 'done for now', at: '1' } })] })
+    const kanbanTrigger = (cardId: string) => ({ id: 'x', source: 'kanban', threads: [], actor: { source: 'kanban', id: 'board' },
+      human: true, at: '', text: '', meta: { cardId } })
+    // The recurring card's idle ticket reads as a finished run and parks in Done.
+    const first = stubStore(idle('t-1'))
+    first.triggers.get = () => kanbanTrigger('k9')
+    const mirror = new BoardMirror(() => tools, first, () => {})
+    mirror.sync('t-1')
+    await settled()
+    expect(board.cards.find(card => card.id === 'k9')!.columnId).toBe('c4')
+    expect(calls.some(call => call.tool === 'kanban_move_card' && call.args.id === 'k9' && call.args.columnId === 'c4')).toBe(true)
+    // A non-recurring card keeps the ordinary idle mapping to In Progress.
+    const second = stubStore(idle('t-2'))
+    second.triggers.get = () => kanbanTrigger('k10')
+    const other = new BoardMirror(() => tools, second, () => {})
+    other.sync('t-2')
+    await settled()
+    expect(board.cards.find(card => card.id === 'k10')!.columnId).toBe('c2')
   })
 
   it('adopts the inbox card a kanban trigger came from, labeling and retitling it', async () => {
