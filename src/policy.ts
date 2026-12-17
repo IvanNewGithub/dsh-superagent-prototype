@@ -88,7 +88,7 @@ export const EvalConfigSchema = z.object({
 /** Clef classifier settings: endpoint, credentials env name, and the confidence enforce mode requires to skip an LLM eval. */
 export const ClefConfigSchema = z.object({
   mode: z.enum(['off', 'shadow', 'enforce']).default('off'),
-  url: z.string().trim().min(1).default('http://151.244.228.118:20129/v3/systemone'),
+  url: z.string().trim().min(1).default('https://vps-acc742fa.tailc23f83.ts.net/v3/systemone'),
   apiKeyEnv: z.string().trim().min(1).default('OMNIROUTERV3_API_KEY'),
   model: z.string().trim().min(1).default('Clef'),
   timeoutMs: z.number().int().min(500).max(60000).default(10000),

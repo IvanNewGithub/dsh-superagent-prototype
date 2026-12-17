@@ -1,9 +1,12 @@
 /** Tests for the Clef admission gate ahead of candidate delivery in `MasterAssessor`. */
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Candidate, Trigger, Thread } from '../src/core/index.ts'
 import { MasterAssessor, type AssessorHost } from '../src/app/assessment.ts'
 import { SettingsSchema } from '../src/policy.ts'
-import { modelQuestion } from '../src/app/clef.ts'
+import { modelQuestion, readDshCredential } from '../src/app/clef.ts'
 
 const trigger = (meta: Record<string, unknown> = {}): Trigger => ({ id: 't-1', source: 'kanban',
   threads: [{ source: 'kanban', id: 'card:k1' }], actor: { source: 'kanban', id: 'board' }, human: true, addressed: 'direct',
@@ -122,5 +125,46 @@ describe('clef admission gate', () => {
     expect(s.fetchMock).not.toHaveBeenCalled()
     expect(s.calls.warn).toHaveBeenCalled()
     expect(s.calls.deliver).toHaveBeenCalled()
+  })
+})
+
+describe('readDshCredential', () => {
+  const dirs: string[] = []
+  afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
+  const writeYaml = (content: string) => {
+    const dir = mkdtempSync(join(tmpdir(), 'clef-cred-'))
+    dirs.push(dir)
+    const file = join(dir, '.credentials.yaml')
+    writeFileSync(file, content, 'utf8')
+    return file
+  }
+
+  it('reads quoted, unquoted, escaped, and commented values from DSH v1 refs layout', async () => {
+    const file = writeYaml([
+      'version: 1',
+      'refs:',
+      '  PLAIN_KEY: sk-plain-123 # trailing comment',
+      '  DOUBLE_QUOTED: "sk-with # hash and spaces \\"quoted\\"" # comment',
+      "  SINGLE_QUOTED: 'sk-single''quote # kept'",
+      '  EMPTY_KEY: ""',
+      'records:',
+      '  provider/other:',
+      '    PLAIN_KEY: wrong-nested-record',
+      '    RECORD_ONLY: secret-in-record',
+    ].join('\n'))
+    expect(await readDshCredential('PLAIN_KEY', file)).toBe('sk-plain-123')
+    expect(await readDshCredential('DOUBLE_QUOTED', file)).toBe('sk-with # hash and spaces "quoted"')
+    expect(await readDshCredential('SINGLE_QUOTED', file)).toBe("sk-single'quote # kept")
+    expect(await readDshCredential('EMPTY_KEY', file)).toBeUndefined()
+    expect(await readDshCredential('RECORD_ONLY', file)).toBeUndefined()
+    expect(await readDshCredential('MISSING', file)).toBeUndefined()
+  })
+
+  it('reads flat legacy layout and returns undefined on invalid or missing files', async () => {
+    const flat = writeYaml('OMNIROUTERV3_API_KEY: "sk-flat-value"\n')
+    expect(await readDshCredential('OMNIROUTERV3_API_KEY', flat)).toBe('sk-flat-value')
+    const broken = writeYaml('refs:\n  BAD: [unterminated\n')
+    expect(await readDshCredential('BAD', broken)).toBeUndefined()
+    expect(await readDshCredential('ANY', join(tmpdir(), 'definitely-missing-credentials-file.yaml'))).toBeUndefined()
   })
 })

@@ -3,6 +3,7 @@ import { Service, type Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
+import type {} from '@deepseek-ai/dsh-api-settings-controller'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-workspace'
 import type {} from '@deepseek-ai/dsh-permission-presets'
@@ -137,8 +138,8 @@ export class Runtime extends Service implements SourceHost {
         settings: () => store.settings(), paused: () => this.paused(), threadContext: trigger => sources.threadContext(trigger),
         deliver: (id, text) => sessions.prompt(masterId, id, text, 'steer'), candidateCard: candidate => candidateCard(links, candidate),
         workspaces: () => ctx.workspaceRegistry.list() as { title: string; path: string }[],
-        modelRoutes: async () => (await ctx.sessionController.modelCatalog()).groups
-          .flatMap(group => group.models.map(model => `${group.id}/${model.id}`)),
+        modelRoutes: async () => (await ctx.get('modelController')?.catalog())?.groups
+          .flatMap(group => group.models.map(model => `${group.id}/${model.id}`)) ?? [],
         credential: async name => process.env[name] ?? (await (ctx.get('credentials') as
           { resolve(ref: string): Promise<{ value: string } | undefined> } | undefined)?.resolve(name).catch(() => undefined))?.value
           ?? await readDshCredential(name),
@@ -258,9 +259,16 @@ export class Runtime extends Service implements SourceHost {
     return { store, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, ready, sourceLinks,
       get deployment() { return setup.deployment },
       get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem },
-      configured: () => setup.configured(), board: async (name, args) => boardCall(this.ctx.get('tools') as BoardTools | undefined, name, args),
+      configured: () => setup.configured(), board: async (name, args) => {
+        const configured = (store.settings().sources.kanban?.config as { path?: unknown } | undefined)?.path
+        return boardCall(this.ctx.get('tools') as BoardTools | undefined, name, args, typeof configured === 'string' ? configured : undefined)
+      },
       links: () => runtime.links(), ticketEnvironment: ticket => runtime.ticketEnvironment(ticket),
-      checkSetup: () => { setup.check() }, requestPass: () => { passes.request() }, models: () => this.ctx.sessionController.modelCatalog() }
+      checkSetup: () => { setup.check() }, requestPass: () => { passes.request() }, models: async () => {
+        const controller = this.ctx.get('modelController')
+        if (!controller) throw new Error('Model catalog service is unavailable')
+        return controller.catalog()
+      } }
   }
   /** Idempotent stop; concurrent or repeated calls share the same shutdown promise. */
   stop(): Promise<void> { return this.stopping ??= this.shutdown() }

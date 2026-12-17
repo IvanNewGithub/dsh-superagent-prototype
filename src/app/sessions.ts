@@ -49,7 +49,7 @@ export const WORKER_PRESET = 'dsh-superagent-worker', ROUTER_PRESET = 'dsh-super
 declare module '@deepseek-ai/cordis' {
   interface Events {
     /** DSH's agent preset registry selected `agentPreset` for a Session. */
-    'agent-preset/selected'(sessionId: string, agentPreset: string): void
+    'agent-preset/selected'(sessionId: SessionId, agentPreset: string): void
   }
 }
 /**
@@ -331,7 +331,7 @@ export class Sessions {
     try {
       return agent.ctx.tools.restrict({ allow: [...names] })
     } catch (error) {
-      const listed = error instanceof Error ? /unknown global tools? (.+); known global tools:/.exec(error.message)?.[1] : undefined
+      const listed = error instanceof Error ? /unknown (?:inherited|global) tools? (.+); known (?:inherited|global) tools:/.exec(error.message)?.[1] : undefined
       const drop = new Set(listed === undefined ? [] : [...listed.matchAll(/"([^"]+)"/g)].map(match => match[1]))
       if (drop.size === 0) throw error
       return agent.ctx.tools.restrict({ allow: names.filter(name => !drop.has(name)) })

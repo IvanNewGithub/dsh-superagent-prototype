@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { kanbanKind, poll, SOURCE } from '../src/sources/kanban.ts'
 import { key } from '../src/core/index.ts'
 import { KV } from '../src/kv.ts'
@@ -213,5 +213,13 @@ describe('kanban source', () => {
     const { ctx, reports } = context()
     await poll(ctx, config())
     expect(reports[0]).toMatchObject({ entry: 'kanban', state: 'ready' })
+  })
+
+  it('defaults kanban path from DSH_KANBAN_WORKSPACE when unset in config', () => {
+    vi.stubEnv('DSH_KANBAN_WORKSPACE', '/tmp/custom-kanban-board')
+    try {
+      expect(kanbanKind.schema.parse({}).path).toBe('/tmp/custom-kanban-board')
+      expect(kanbanKind.schema.parse({ path: '/tmp/explicit-board' }).path).toBe('/tmp/explicit-board')
+    } finally { vi.unstubAllEnvs() }
   })
 })

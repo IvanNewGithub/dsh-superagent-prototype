@@ -1,6 +1,7 @@
 /** Serves paginated context resources to orchestrator_read so large bodies stay out of model prompts until requested. */
 import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionSummary } from '@deepseek-ai/dsh-api-session-controller'
+import type {} from '@deepseek-ai/dsh-api-settings-controller'
 import { UserError, key, latestReport, reached, runningAssignment, threadKey, type Ticket, type Trigger } from '../core/index.ts'
 import { batchOf, inputMessage, triggerMessage, workerSessionId } from '../executor/dsh.ts'
 import { readGithub } from '../sources/github-read.ts'
@@ -202,20 +203,24 @@ const ROUTES: readonly Route[] = [
     return text(read, body)
   }],
   ['models', async read => {
-    const host = main(read), catalog = await host.context.sessionController.modelCatalog(), settings = host.store.settings()
+    const host = main(read), controller = host.context.get('modelController')
+    if (!controller) throw new Error('Model catalog service is unavailable')
+    const catalog = await controller.catalog(), settings = host.store.settings()
     const roles = { orchestrator: settings.eval.model, worker: settings.executor.model }
     return { default: catalog.default, roles, failures: catalog.failures,
       providers: catalog.groups.map(group => ({ id: group.id, name: group.name, count: group.models.length, read: `models/${group.id}` })) }
   }],
   ['models/', async read => {
-    const models = (await main(read).context.sessionController.modelCatalog()).groups.find(group => group.id === read.rest)?.models
+    const controller = main(read).context.get('modelController')
+    if (!controller) throw new Error('Model catalog service is unavailable')
+    const models = (await controller.catalog()).groups.find(group => group.id === read.rest)?.models
     if (!models) throw new Error('Unknown model provider')
     return list(read, (offset, count) => models.slice(offset, offset + count))
   }],
   ['projects', async read => {
     const host = main(read)
     const workspaces = host.context.workspaceRegistry.list()
-    const { items: sessions } = await host.context.sessionController.list({}, read.signal ?? new AbortSignal())
+    const { items: sessions } = await host.context.sessionController.list({}, read.signal ?? new AbortController().signal)
     const ticketBySession = new Map(host.store.tickets.list().map(ticket => [workerSessionId(ticket.id), ticket.id] as const))
     const byPath = new Map<string, SessionSummary[]>()
     for (const session of sessions) {

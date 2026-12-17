@@ -14,7 +14,7 @@ interface Jobs {
   readonly events: { subscribe(filter: { owner: string }, listener: (event: { type: string }) => void): () => void }
 }
 /**
- * What the Executor uses of DSH's subagents (the live `app.asar` `SubagentRuntime`, 0.2.2-alpha.3): joining a worker's
+ * What the Executor uses of DSH's subagents (`SubagentRuntime`, 0.3.0-rc.4): joining a worker's
  * subagent-tree work, listing its descendants, and stopping each live child's current turn. The worker is itself a tree
  * root (an ordinary Session fork leads an independent tree), so `rootOf(worker)` is the worker and
  * `waitForTreeWork(worker)` joins its whole tree. A stop releases the live children with `interrupt` — each keeps its

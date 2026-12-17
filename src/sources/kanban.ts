@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { key, type Ticket, type Trigger } from '../core/index.ts'
-import { BOARD_WORKSPACE } from '../app/board.ts'
+import { defaultBoardWorkspace } from '../app/board.ts'
 import { KV, type Key } from '../kv.ts'
 import { pause } from './poll.ts'
 import { sourceContext, type SourceContext } from './host.ts'
@@ -17,7 +17,7 @@ const BOARD_FILE = '.dsh-kanban.json'
 
 export const KanbanConfigSchema = z.object({
   /** Path of the workspace holding the shared board file. */
-  path: z.string().min(1).default(BOARD_WORKSPACE),
+  path: z.string().min(1).default(() => defaultBoardWorkspace()),
   /** Title of the column whose untagged cards become Triggers. */
   inbox: z.string().min(1).default('Todo'),
   pollSeconds: z.number().int().min(2).max(300).default(10) }).strict()

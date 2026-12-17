@@ -2,13 +2,17 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { copyFile, mkdir } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { basename, extname, isAbsolute, join, resolve } from 'node:path'
 import { key, latestReport, ticketStage, type Assignment, type LivingBriefReport, type Ticket } from '../core/index.ts'
 import { KV, type Key } from '../kv.ts'
 import type { Store } from './store.ts'
 
-/** The dedicated workspace holding the shared board; the orchestrator prompt passes the same path as `workspace`. */
-export const BOARD_WORKSPACE = '/Users/ivannazarov/Kanban'
+/** Resolves the shared kanban board workspace: explicit config path, `DSH_KANBAN_WORKSPACE` env, or `~/Kanban`. */
+export const defaultBoardWorkspace = (configured?: string): string =>
+  configured?.trim() || process.env.DSH_KANBAN_WORKSPACE?.trim() || join(homedir(), 'Kanban')
+/** The default workspace holding the shared board; overridable via `DSH_KANBAN_WORKSPACE` or the kanban source `path` setting. */
+export const BOARD_WORKSPACE = defaultBoardWorkspace()
 /** Image extensions a card's Images section accepts; other reported files are listed, not attached. */
 const IMAGE = new Set(['.png', '.jpg', '.jpeg', '.webp'])
 /** Board-workspace directory mirrored image attachments are copied into, since kanban_add_image requires workspace-relative paths. */
@@ -40,8 +44,8 @@ export interface BoardStore {
 }
 
 /** Calls one kanban tool against the shared board workspace; undefined when dsh-kanban is not installed. */
-export function boardCall(tools: BoardTools | undefined, name: string, args: Record<string, unknown>) {
-  return tools?.get(name)?.execute({ workspace: BOARD_WORKSPACE, ...args }, { agent: undefined })
+export function boardCall(tools: BoardTools | undefined, name: string, args: Record<string, unknown>, workspace?: string) {
+  return tools?.get(name)?.execute({ workspace: defaultBoardWorkspace(workspace), ...args }, { agent: undefined })
 }
 
 const COLUMN: Record<ReturnType<typeof ticketStage>['stage'], string> = {
@@ -57,7 +61,14 @@ export class BoardMirror {
   private queue: Promise<void> = Promise.resolve()
   /** The tools service is resolved lazily so a kanban plugin loaded after this runtime still works. */
   constructor(private readonly tools: () => BoardTools | undefined, private readonly store: BoardStore,
-    private readonly warn: (error: unknown) => void, private readonly workspace = BOARD_WORKSPACE) {}
+    private readonly warn: (error: unknown) => void, private readonly workspace?: string) {}
+
+  /** Resolves the board workspace: explicit constructor override, configured kanban source path, `DSH_KANBAN_WORKSPACE`, or `~/Kanban`. */
+  private resolveWorkspace(): string {
+    if (this.workspace) return this.workspace
+    const configured = (this.store.settings().sources.kanban?.config as { path?: unknown } | undefined)?.path
+    return defaultBoardWorkspace(typeof configured === 'string' ? configured : undefined)
+  }
 
   /** Wraps `tickets.save` so every persisted ticket change queues an idempotent board sync. */
   attach(store: BoardStore) {
@@ -85,7 +96,7 @@ export class BoardMirror {
   }
 
   private async call(name: string, args: Record<string, unknown>): Promise<{ ok?: boolean; cardId?: string; board?: BoardView } | undefined> {
-    return boardCall(this.tools(), name, { workspace: this.workspace, ...args })
+    return boardCall(this.tools(), name, { workspace: this.resolveWorkspace(), ...args })
   }
 
   private projectOf(ticket: Ticket): string | undefined {
@@ -227,11 +238,12 @@ export class BoardMirror {
   /** Attaches a report's image files to its card: copied under the board workspace, which the image tool requires. */
   private async attachImages(cardId: string, files: string[]) {
     const images = files.filter(file => IMAGE.has(extname(file).toLowerCase())).slice(0, 10)
+    const workspace = this.resolveWorkspace()
     for (const file of images) {
       const target = join(ASSETS, `${cardId}-${basename(file)}`)
       try {
-        await mkdir(join(this.workspace, ASSETS), { recursive: true })
-        await copyFile(file, join(this.workspace, target))
+        await mkdir(join(workspace, ASSETS), { recursive: true })
+        await copyFile(file, join(workspace, target))
         await this.call('kanban_add_image', { id: cardId, source: { kind: 'workspace_file', path: target } })
       }
       catch (error) { this.warn(error) }

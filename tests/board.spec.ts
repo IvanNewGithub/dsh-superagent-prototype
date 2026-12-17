@@ -1,8 +1,8 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import { BOARD_WORKSPACE, BoardMirror, type BoardStore, type BoardTools } from '../src/app/board.ts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { BOARD_WORKSPACE, BoardMirror, boardCall, defaultBoardWorkspace, type BoardStore, type BoardTools } from '../src/app/board.ts'
 import type { Assignment, Ticket } from '../src/core/index.ts'
 import { KV } from '../src/kv.ts'
 import { SettingsSchema } from '../src/policy.ts'
@@ -277,5 +277,24 @@ describe('BoardMirror', () => {
     expect(proofCalls.some(c => String(c.args.name).includes('Pull Request') && c.args.type === 'diff' && c.args.uri === 'https://github.com/IvanNewGithub/parserrust/pull/8')).toBe(true)
     // test_log for handoff verification
     expect(proofCalls.some(c => c.args.name === 'Verification Handoff' && c.args.type === 'test_log' && c.args.description === 'Verify with cargo test -p http-parser')).toBe(true)
+  })
+
+  it('resolves board workspace from config path or DSH_KANBAN_WORKSPACE env before default', async () => {
+    vi.stubEnv('DSH_KANBAN_WORKSPACE', '/tmp/env-kanban')
+    try {
+      expect(defaultBoardWorkspace()).toBe('/tmp/env-kanban')
+      expect(defaultBoardWorkspace('/tmp/config-kanban')).toBe('/tmp/config-kanban')
+
+      const { calls, tools } = fakeBoard()
+      await boardCall(tools, 'kanban_add_label', { name: 'env' })
+      expect(calls[0]?.args.workspace).toBe('/tmp/env-kanban')
+
+      const store = stubStore(ticket())
+      const base = store.settings()
+      store.settings = () => ({ ...base, sources: { ...base.sources, kanban: { enabled: true, config: { path: '/tmp/config-kanban' } } } })
+      const mirror = new BoardMirror(() => tools, store, () => {})
+      await mirror.sync('t-1')
+      expect(calls.filter(c => c.tool === 'kanban_add_card').every(c => c.args.workspace === '/tmp/config-kanban')).toBe(true)
+    } finally { vi.unstubAllEnvs() }
   })
 })

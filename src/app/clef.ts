@@ -2,17 +2,28 @@
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { parse } from 'yaml'
 import type { ClefConfig } from '../policy.ts'
 
 export type { ClefConfig }
 
 /** Fallback reader for `~/.dsh/.credentials.yaml` when the host scope does not inject `credentials`. */
 export async function readDshCredential(name: string, file = join(homedir(), '.dsh', '.credentials.yaml')): Promise<string | undefined> {
+  if (!name) return undefined
   try {
-    const raw = await readFile(file, 'utf8')
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const match = new RegExp(`^\\s+${escaped}:\\s*["']?([^"'\\s#]+)["']?\\s*$`, 'm').exec(raw)
-    return match?.[1]
+    const doc: unknown = parse(await readFile(file, 'utf8'))
+    if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) return undefined
+    const root = doc as Record<string, unknown>
+    const refs = root.refs
+    if (typeof refs === 'object' && refs !== null && !Array.isArray(refs) && Object.hasOwn(refs, name)) {
+      const value = (refs as Record<string, unknown>)[name]
+      return typeof value === 'string' && value.length > 0 ? value : undefined
+    }
+    if (name !== 'version' && name !== 'refs' && name !== 'records' && Object.hasOwn(root, name)) {
+      const value = root[name]
+      return typeof value === 'string' && value.length > 0 ? value : undefined
+    }
+    return undefined
   } catch { return undefined }
 }
 
