@@ -8,7 +8,9 @@ import type { SourceContext } from '../src/sources/host.ts'
 import type { Trigger } from '../src/core/index.ts'
 
 const columns = [{ id: 'c1', title: 'Todo' }, { id: 'c2', title: 'In Progress' }]
-const write = (dir: string, cards: { id: string; columnId: string; title: string; note?: string; project?: string | null; model?: string | null; recurrence?: { enabled?: boolean; runCount?: number; lastTriggeredAt?: string | null } | null }[]) =>
+const write = (dir: string, cards: { id: string; columnId: string; title: string; note?: string; project?: string | null; model?: string | null;
+  brief?: { goal?: string; context?: string; acceptanceCriteria?: { id?: string; text?: string; done?: boolean }[]; decisions?: string[]; openQuestions?: string[]; handoff?: string } | null;
+  recurrence?: { enabled?: boolean; runCount?: number; lastTriggeredAt?: string | null } | null }[]) =>
   writeFileSync(join(dir, '.dsh-kanban.json'), JSON.stringify({ columns, labels: [], cards }))
 
 /** Minimal SourceContext: triggers are collected, KV is an in-memory map, reports recorded. */
@@ -57,6 +59,28 @@ describe('kanban source', () => {
     await poll(ctx, config())
     expect(triggers[0]!.meta).toMatchObject({ cardId: 'k1', project: 'SyomaStore', model: 'omnirouterv3/gemini-4-argon' })
     expect(triggers[0]!.text).toBe('Tune the parser\n\nMake it fast')
+  })
+
+  it('carries the card\'s full note and Living Brief into the trigger text', async () => {
+    const note = `Spec:\n\n${'detail '.repeat(400)}\nproject: hint-name`
+    write(dir, [{ id: 'k1', columnId: 'c1', title: 'Big task', note,
+      brief: { goal: 'Ship the thing', context: 'project: not-a-hint', handoff: 'Run pnpm check',
+        acceptanceCriteria: [{ id: 'c1', text: 'Tests pass', done: true }, { id: 'c2', text: 'Docs updated' }],
+        decisions: ['Use existing helper'], openQuestions: ['Which flag?'] } }])
+    const { ctx, triggers } = context()
+    await poll(ctx, config())
+    const text = triggers[0]!.text
+    expect(text).toContain('Big task')
+    expect(text).toContain('detail '.repeat(400).trim())
+    expect(text).toContain('Goal: Ship the thing')
+    expect(text).toContain('Context: project: not-a-hint')
+    expect(text).toContain('- [x] Tests pass')
+    expect(text).toContain('- [ ] Docs updated')
+    expect(text).toContain('Decisions:\n- Use existing helper')
+    expect(text).toContain('Open questions:\n- Which flag?')
+    expect(text).toContain('Handoff: Run pnpm check')
+    // Brief content is appended after hint folding: its `project:` line stays text, never meta.
+    expect(triggers[0]!.meta.project).toBe('hint-name')
   })
 
   it('folds the card\'s project and model fields into meta, outranking hint lines', async () => {

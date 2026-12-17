@@ -19,6 +19,8 @@ export interface WorkerReport {
   answers?: string
   /** Files the report produced or changed, absolute or relative to the ticket's working directory; mirrored onto its board card. */
   files?: string[]
+  /** Verifications the worker ran, one line each naming what was checked and its outcome; evidence for a `ready` report. */
+  checks?: string[]
 }
 const RECOVERY_NOTE = 'The host restarted during this ticket. Inspect the current worktree, git history and GitHub state before continuing. Do not repeat an already completed external operation. Finish the original assignment and report its status.'
 
@@ -122,7 +124,8 @@ export class Assignments extends EnginePart {
     // A replaced or cleared attention question withdraws any pending unsent reply for the previous question from the outbox.
     if (previous && previous.id !== attention?.id) this.replies.withdrawAttention(previous.id)
     assignment.report = { state: report.state, summary: report.summary, at,
-      ...(report.files?.length ? { files: report.files.slice(0, 50) } : {}) }
+      ...(report.files?.length ? { files: report.files.slice(0, 50) } : {}),
+      ...(report.checks?.length ? { checks: report.checks.slice(0, 50) } : {}) }
     ticket.updatedAt = at
     if (report.answers && !ticket.answers?.includes(report.answers)) ticket.answers = [...ticket.answers ?? [], report.answers]
     if (report.answers) this.takeUp(ticketId, report.answers)

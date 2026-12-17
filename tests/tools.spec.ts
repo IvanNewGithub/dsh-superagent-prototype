@@ -264,11 +264,20 @@ it('ignores a proactive candidate from its card beside other decisions, marked s
 
 it('returns where a reply stands: sent, or dropped when its conversation can no longer receive it', async () => {
   const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
-  await h.runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'Done.' })
+  await h.runTool(sessionId, 'orchestrator_report', { state: 'ready', checks: ['verified'], summary: 'Done.' })
   const reply = (text: string) => h.runTool(h.runtime.masterId, 'orchestrator_reply', { ticket_id: ticket.id, purpose: 'result', text })
   expect(await reply('修好了。')).toEqual({ status: 'sent' })
   vi.mocked(Commands.prototype.lark).mockRejectedValue(new CliError('the message was withdrawn', 230011))
   expect(await reply('修好了，请看 PR。')).toEqual({ status: 'dropped' })
+})
+
+it('refuses a ready report without evidence and records the checks it accepts', async () => {
+  const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+  await expect(h.runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'Done.' }))
+    .rejects.toThrow('needs evidence')
+  await h.runTool(sessionId, 'orchestrator_report', { state: 'ready', checks: ['tsc --noEmit clean'], summary: 'Done.' })
+  const assignment = h.runtime.store.tickets.get(ticket.id)!.assignments.at(-1)!
+  expect(assignment.report).toMatchObject({ state: 'ready', checks: ['tsc --noEmit clean'] })
 })
 
 it('checks an acknowledgement against the IM word limit, not a character count', async () => {
@@ -361,8 +370,9 @@ it('reads a ticket with the ids it is tied to, its reports by assignment, and it
   expect(await read(`ticket/${ticket.id}/input/text:long`)).toMatchObject({ text: page.text })
   expect(await read(`ticket/${ticket.id}/inputs`, { offset: 20 })).toMatchObject({ items: expect.objectContaining({ length: 4 }), next_offset: null })
   expect(await read(details.assignments.items[0]!.report.read)).toMatchObject({ text: report(7).summary.slice(0, 4000) })
-  vi.mocked(h.controller.inspect).mockResolvedValueOnce({ events: [{ type: 'assistant/message', data: { message: { role: 'assistant',
-    content: [{ type: 'text', text: `I fixed the margin. ${'Details. '.repeat(20)}` }] } } }] } as never)
+  vi.mocked(h.persistence.open).mockResolvedValueOnce({ read: async (offset?: number) => ({ events: offset === 0
+    ? [{ type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: `I fixed the margin. ${'Details. '.repeat(20)}` }] } } }] : [] }),
+    [Symbol.asyncDispose]: async () => {} } as never)
   const transcript = JSON.parse((await read(`ticket/${ticket.id}/transcript`) as { text: string }).text) as { preview: string; read: string }
   expect(transcript).toMatchObject({ preview: expect.stringMatching(/^I fixed the margin\./), read: `ticket/${ticket.id}/message/0` })
   expect(transcript.preview.length).toBeLessThanOrEqual(80)
@@ -422,7 +432,7 @@ it('relays a worker\'s report with its ticket card and the start of its summary,
   expect(relaysOf('worker_attention').at(-1)).toEqual({ kind: 'worker_attention', state: 'progress', read: `ticket/${ticket.id}/result`,
     ticket: expect.objectContaining({ ticket_id: ticket.id, state: 'person/answer', attention: expect.objectContaining({ question: 'Desktop too?' }) }) })
   const summary = 'Done. ' + 'Evidence. '.repeat(100)
-  await h.runTool(sessionId, 'orchestrator_report', { state: 'ready', summary, human_action: null })
+  await h.runTool(sessionId, 'orchestrator_report', { state: 'ready', checks: ['verified'], summary, human_action: null })
   await h.runtime.idle()
   const report = relaysOf('worker_report').at(-1)!
   expect(report).toMatchObject({ ticket: { ticket_id: ticket.id, title: ticket.title }, trigger_id: trigger.id, state: 'ready', chars: summary.length,

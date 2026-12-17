@@ -219,7 +219,14 @@ export class Runtime extends Service implements SourceHost {
     }
     this.sessions.install()
     this.executor.install()
-    await this.sessions.ensure(this.masterId, this.machine.stateDir, 'dsh-superagent orchestrator', 'orchestrator')
+    try {
+      await this.sessions.ensure(this.masterId, this.machine.stateDir, 'dsh-superagent orchestrator', 'orchestrator')
+    } catch (error) {
+      // A main Session that cannot resume (e.g. a corrupt stored log) must not take the whole runtime down:
+      // the panel and sources stay up so an operator can repair or replace it.
+      this.runtimeHealth.set({ state: 'error', detail: `The main Session failed to start: ${error instanceof Error ? error.message : String(error)}`, at: now() })
+      return
+    }
     for (const id of this.settings.syncable()) await this.settings.sync(id).catch(() => { /* sync() records its failure in health. */ })
     // If stop() was called while awaiting setup, session creation, or policy sync, do not start background loops.
     if (this.closing()) return

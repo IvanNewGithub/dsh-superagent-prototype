@@ -23,7 +23,11 @@ const KanbanConfigSchema = z.object({
   pollSeconds: z.number().int().min(2).max(300).default(10) }).strict()
 export type KanbanConfig = z.infer<typeof KanbanConfigSchema>
 
+interface BoardCardBrief { goal?: string; context?: string;
+  acceptanceCriteria?: { id?: string; text?: string; done?: boolean }[] | null;
+  decisions?: string[]; openQuestions?: string[]; handoff?: string }
 interface BoardCardFile { id: string; columnId: string; title: string; note?: string; createdAt?: string; project?: string | null; model?: string | null;
+  brief?: BoardCardBrief | null;
   recurrence?: { enabled?: boolean; runCount?: number; lastTriggeredAt?: string | null } | null }
 interface BoardFile { columns?: { id: string; title: string }[]; cards?: BoardCardFile[] }
 
@@ -31,16 +35,40 @@ interface BoardFile { columns?: { id: string; title: string }[]; cards?: BoardCa
 const HINT = /^\s*(project|dir|path|model)\s*[:=]\s*(\S[^\n]*)$/gim
 const HINT_KEY: Record<string, string> = { dir: 'project', path: 'project' }
 
+/** Renders a card's Living Brief for trigger delivery; empty when no field carries text. */
+const briefText = (brief: BoardCardBrief | null | undefined): string => {
+  if (!brief) return ''
+  const lines: string[] = []
+  if (brief.goal?.trim()) lines.push(`Goal: ${brief.goal.trim()}`)
+  if (brief.context?.trim()) lines.push(`Context: ${brief.context.trim()}`)
+  const criteria = (brief.acceptanceCriteria ?? [])
+    .map(item => ({ done: item?.done === true, text: typeof item?.text === 'string' ? item.text.trim() : '' }))
+    .filter(item => item.text)
+  if (criteria.length) lines.push('Acceptance criteria:', ...criteria.map(item => `- [${item.done ? 'x' : ' '}] ${item.text}`))
+  const list = (label: string, items?: string[]) => {
+    const entries = (items ?? []).filter(item => typeof item === 'string' && item.trim())
+    if (entries.length) lines.push(`${label}:`, ...entries.map(item => `- ${item.trim()}`))
+  }
+  list('Decisions', brief.decisions)
+  list('Open questions', brief.openQuestions)
+  if (brief.handoff?.trim()) lines.push(`Handoff: ${brief.handoff.trim()}`)
+  return lines.length ? `Living brief:\n${lines.join('\n')}` : ''
+}
+
 /** A card filed in the inbox by a person or the main Session reads as a direct request to the agent. */
 const cardTrigger = (card: BoardCardFile, run = 0): Trigger => {
   const meta: Record<string, unknown> = { cardId: card.id }
   // A re-queued recurring card can still carry a stale [T-] mirror tag; it marks the previous cycle.
   const title = run > 0 ? card.title.replace(MIRROR_TAG, '').trim() : card.title
   const raw = card.note ? `${title}\n\n${card.note}` : title
-  const text = raw.replace(HINT, (_line, name: string, value: string) => {
+  const base = raw.replace(HINT, (_line, name: string, value: string) => {
     meta[HINT_KEY[name.toLowerCase()] ?? name.toLowerCase()] = value.trim()
     return ''
   }).replace(/\n{3,}/g, '\n\n').trim()
+  // The card's Living Brief rides the trigger text so the worker reads the whole spec; it is appended
+  // after hint folding so its `key:` lines cannot be stripped into meta or override the card fields.
+  const brief = briefText(card.brief)
+  const text = brief ? `${base}\n\n${brief}` : base
   // The dialog's Project and Model selects are explicit choices and outrank `key:` lines in the text.
   if (typeof card.project === 'string' && card.project.trim()) meta.project = card.project.trim()
   if (typeof card.model === 'string' && card.model.trim()) meta.model = card.model.trim()

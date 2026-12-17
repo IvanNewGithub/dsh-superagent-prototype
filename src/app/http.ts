@@ -178,8 +178,14 @@ function routes(runtime: HttpHost): Routes {
     'GET state': () => stateView(runtime),
     'GET board': () => boardView(runtime),
     'POST board': async ({ body }) => {
-      const request = z.object({ title: z.string().min(1).max(200), note: z.string().max(6000).optional(),
-        project: z.string().max(400).optional(), model: z.string().max(200).optional() }).parse(await body())
+      const request = z.object({ title: z.string().min(1).max(200), note: z.string().max(30000).optional(),
+        project: z.string().max(400).optional(), model: z.string().max(200).optional(),
+        brief: z.object({ goal: z.string().max(30000).optional(), context: z.string().max(30000).optional(),
+          acceptanceCriteria: z.array(z.object({ id: z.string().optional(), text: z.string().min(1).max(2000),
+            done: z.boolean().optional() })).max(50).optional(),
+          decisions: z.array(z.string().max(2000)).max(50).optional(),
+          openQuestions: z.array(z.string().max(2000)).max(50).optional(),
+          handoff: z.string().max(30000).optional() }).optional() }).parse(await body())
       const result = await runtime.board('kanban_add_card', request) as { cardId?: string } | undefined
       return result ? { installed: true, added: result.cardId } : { installed: false }
     },
@@ -263,7 +269,8 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
     ctx.webServer.register({ kind: 'prefix', path: '/orchestrator', handler: async (req, res) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
       if (!url.pathname.startsWith('/orchestrator/api/')) { res.writeHead(404); res.end(); return }
-      if (!sameOrigin(req, ctx.webServer.port)) { json(res, 403, { error: 'Same-origin management request required' }); return }
+      const port = ctx.webServer.port
+      if (port === undefined || !sameOrigin(req, port)) { json(res, 403, { error: 'Same-origin management request required' }); return }
       try {
         await runtime.ready
         const route = match(table, req.method ?? 'GET', url.pathname.slice('/orchestrator/api/'.length).split('/'))
