@@ -39,7 +39,8 @@ export const KV = {
   /** Per-Source resolved display names mapping a named ID (such as a Feishu chat ID) to its display name. */
   sources: { labels: family<Record<string, string>, [source: string]>('source-labels:') },
   /** Board mirror: the kanban card ID mirroring each ticket on the shared board, and the last ticket milestone commented on it. */
-  board: { card: family<string, [ticket: string]>('board-card:'), note: family<string, [ticket: string]>('board-note:') },
+  board: { card: family<string, [ticket: string]>('board-card:'), note: family<string, [ticket: string]>('board-note:'),
+    worktree: family<string, [ticket: string]>('board-worktree:') },
   /** Kanban Source: inbox cards already taken into tickets, by card ID. */
   kanban: { seen: family<string, [card: string]>('kanban-seen:') },
   /**

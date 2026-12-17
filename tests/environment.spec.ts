@@ -89,6 +89,8 @@ describe('agent git configuration', () => {
     await expect(git('config', 'commit.gpgsign')).rejects.toThrow()
     await expect(git('config', 'core.abbrev')).rejects.toThrow()
     expect(env).not.toHaveProperty('GIT_AUTHOR_NAME')
+    expect(env).not.toHaveProperty('GIT_AUTHOR_EMAIL')
+    expect(env).not.toHaveProperty('GIT_COMMITTER_NAME')
     expect(env).not.toHaveProperty('GIT_COMMITTER_EMAIL')
     await expect(git('-C', 'repo', 'commit', '--allow-empty', '-q', '-m', 'without identity')).rejects.toMatchObject({ stderr: expect.stringMatching(/no email was given|адрес электронной почты не указан/i) })
     await git('-C', 'repo', '-c', 'user.name=Alice', '-c', 'user.email=alice@example.com', 'commit', '--allow-empty', '-q', '-m', 'with identity')

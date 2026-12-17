@@ -318,7 +318,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/passes.ts` | Passes, the pass scheduler |
 | `src/app/outbox.ts` | The Outbox: the Engine's `Outbox` port, the receipts and the `reply` effects that send them |
 | `src/app/notices.ts` | The main Session's notices and relays: `eventNotice`, `reportRelay`, `resultRelay` and `followupRelay` |
-| `src/app/board.ts` | `BoardMirror`: a ticket's card on the shared kanban board, kept in step with its stage |
+| `src/app/board.ts` | `BoardMirror`: a ticket's card on the shared kanban board, kept in step with its stage; a card removed on the board is not recreated |
 | `src/app/store.ts` | The Store, and `Receipt`, a message of the outbox |
 | `src/app/store-read.ts` | `storeReads`: the Store's read queries for the views, the tools and the Sources' polls, which never write |
 | `src/app/migration.ts` | The schema 11 migration: one step from schema 10 that writes every stored record in its current shape |
@@ -370,7 +370,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/sources/github-channel.ts` | The GitHub Channel: comments and review thread replies, `sent` or `gone` |
 | `src/sources/github-read.ts` | CI snapshots, repository reads, the `github/` resources, and `githubThreadContext`: an Issue's or pull request's conversation by page |
 | `src/sources/feishu.ts` | The Feishu kind and plugin entry, exported as `./feishu-watch` |
-| `src/sources/kanban.ts` | The Kanban kind and plugin entry, exported as `./kanban-watch`: untagged inbox cards of the shared board as Triggers |
+| `src/sources/kanban.ts` | The Kanban kind and plugin entry, exported as `./kanban-watch`: untagged inbox cards of the shared board as Triggers, and board close actions as ticket stops |
 | `src/sources/feishu-trigger.ts` | Feishu messages as Triggers, by one rule for live events, history pages and topic pages |
 | `src/sources/feishu-loops.ts` | The Feishu loops: the event consumer, history recovery, chat names and polling of subscribed topics |
 | `src/sources/feishu-channel.ts` | The Feishu Channel: topic replies, `sent` or `gone` |
@@ -441,7 +441,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/prompts.spec.ts` | Prompt validation, assembly and versions |
 | `tests/cards.spec.ts` | The rules the built-in text must state, file by file |
 | `tests/board.spec.ts` | `BoardMirror`: a card per ticket on the shared board, moved with its stage, absent without the kanban tools |
-| `tests/kanban-source.spec.ts` | The Kanban Source: inbox cards as Triggers, once each, mirrored cards skipped |
+| `tests/kanban-source.spec.ts` | The Kanban Source: inbox cards as Triggers, once each, mirrored cards skipped, and tickets of cards a person closed, paused or deleted stopped |
 | `tests/model-surface.spec.ts` | Everything models read: tools, prompts, skills and inputs, checked against the tool schemas, the execution environment and the glossary, within a size budget per role |
 | `tests/deployment.spec.ts`, `tests/environment.spec.ts`, `tests/index.spec.ts` | The plugin configuration and setup, the agent's process environment, the plugin entry |
 | `tests/service-script.spec.ts` | `scripts/dsh-superagent` against fake `ps`, `tmux` and `dsh` |

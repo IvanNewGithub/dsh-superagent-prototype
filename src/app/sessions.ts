@@ -6,7 +6,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import { dirname } from 'node:path'
 import { z } from 'zod'
 import { key, liveTicket, type Ticket } from '../core/index.ts'
-import { mandateInstructions, ticketOfSession } from '../executor/dsh.ts'
+import { mandateInstructions, sourceTrigger, ticketOfSession } from '../executor/dsh.ts'
 import type { HealthEntry } from '../infra/health.ts'
 import { AgentDelivery, messageId } from './delivery.ts'
 import type { Effects } from './effects.ts'
@@ -24,7 +24,7 @@ import type { RegisterTool, Tool } from './tools/tool.ts'
 export interface SessionsHost {
   /** DSH Cordis context: sessions, agents, persistence, and their events. */
   readonly context: Context
-  readonly store: Pick<Store, 'tickets' | 'settings' | 'get' | 'set' | 'keys'>
+  readonly store: Pick<Store, 'tickets' | 'settings' | 'get' | 'set' | 'keys' | 'triggers'>
   readonly prompts: Pick<Prompts, 'current' | 'version' | 'compose' | 'skills'>
   readonly effects: Pick<Effects, 'enqueue' | 'handle' | 'idle' | 'pending'>
   /** The `models` health entry, which reports managed sessions waiting on a model-budget retry. */
@@ -67,7 +67,38 @@ const WORK_TOOLS = ['read', 'write', 'edit', 'read_image', 'glob', 'grep', 'bash
  * registered, like WORK_TOOLS.
  */
 const BOARD_TOOLS = ['kanban_get', 'kanban_get_card', 'kanban_add_card', 'kanban_update_card', 'kanban_move_card', 'kanban_add_comment',
-  'kanban_add_label', 'kanban_get_label', 'kanban_add_image']
+  'kanban_add_label', 'kanban_get_label', 'kanban_add_image', 'kanban_check_criterion', 'kanban_attach_proof', 'kanban_update_worktree', 'kanban_promote_card']
+
+const BRANCH_CREATE_PATTERNS = [
+  /\bgit\s+checkout\s+(?:-[bB]|--orphan)\b/i,
+  /\bgit\s+switch\s+(?:-[cC]|--create)\b/i,
+  /\bgit\s+worktree\s+add\b.*?\s+-[bB]\b/i,
+  /\bgit\s+branch\s+(?!--(?:show-current|list|merged|no-merged|contains|sort|set-upstream|all|remotes)|-[a-zA-Z]|\s*$)\S+/i,
+  /\b(?:gh\s+pr\s+create|hub\s+pull-request)\b/i,
+]
+
+export function isBranchCreationCommand(command: string): boolean {
+  return BRANCH_CREATE_PATTERNS.some(pat => pat.test(command))
+}
+
+function extractCommand(exec: { name: string; arguments?: unknown }): string | undefined {
+  if (exec.name !== 'bash' && exec.name !== 'pwsh') return undefined
+  const args = exec.arguments
+  if (!args) return undefined
+  if (typeof args === 'string') {
+    try {
+      const parsed = JSON.parse(args)
+      return typeof parsed?.command === 'string' ? parsed.command : typeof parsed === 'string' ? parsed : undefined
+    } catch {
+      return args
+    }
+  }
+  if (typeof args === 'object' && args !== null) {
+    const cmd = (args as { command?: unknown }).command
+    if (typeof cmd === 'string') return cmd
+  }
+  return undefined
+}
 
 /**
  * Creates and decorates orchestrator and worker DSH `Agent` sessions with role models, system prompt sections from `Prompts`, runtime skills, and restricted tool sets.
@@ -256,6 +287,7 @@ export class Sessions {
       binding.disposers.push(...this.workOnly(agent, ticket!.id))
     }
   }
+
   /**
    * An Executor Session's tools: only the profile's work tools, which DSH requires to be known, and none once its ticket
    * ended. A failed or blocked worker keeps its tools, so a person may continue it in its Session; only automated input waits
@@ -263,10 +295,32 @@ export class Sessions {
    */
   private workOnly(agent: Agent, ticketId: string): (() => void)[] {
     const store = this.host.store
-    return [this.allowTools(agent, WORK_TOOLS), agent.ctx.tools.guard(() => {
-      const current = store.tickets.get(ticketId)
-      return !current || !liveTicket(current) ? 'Ticket ended; new work needs a new authorized ticket' : undefined
-    })]
+    const branchAllowed = (): boolean => {
+      const live = store.get(KV.board.worktree(ticketId))
+      if (live !== undefined) return live === '1'
+      const ticket = store.tickets.get(ticketId)
+      if (!ticket) return false
+      const trig = sourceTrigger(this.host, ticket)
+      if (trig?.source === 'kanban') return trig.meta?.worktreeEnabled === true
+      if (trig?.meta?.worktreeEnabled !== undefined) return trig.meta.worktreeEnabled === true
+      return true
+    }
+    return [
+      this.allowTools(agent, WORK_TOOLS),
+      agent.ctx.tools.guard((exec) => {
+        const current = store.tickets.get(ticketId)
+        if (!current || !liveTicket(current)) {
+          return 'Ticket ended; new work needs a new authorized ticket'
+        }
+        if (!branchAllowed()) {
+          const cmd = extractCommand(exec as { name: string; arguments?: unknown })
+          if (cmd && isBranchCreationCommand(cmd)) {
+            return "Creating new git branches or pull requests is disabled for this task (the 'Create new branch / worktree' toggle is off on the card). Work directly in the active branch without branching or creating pull requests."
+          }
+        }
+        return undefined
+      }),
+    ]
   }
   /**
    * Restricts `agent`'s inherited tools to `names`. `restrict` rejects names its scope does not inherit listing them as

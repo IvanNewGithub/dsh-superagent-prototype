@@ -1,0 +1,56 @@
+## verification after k4887 review cleanup (2026-12-06)
+
+Commands were run from the plugin directories. No pipe hides a failing status; each exit below is the command's real exit code.
+`env -u GIT_CONFIG_GLOBAL` is used only for superagent tests because this interactive shell is itself inside a live superagent worker and inherits that worker-scoped variable; the test contract requires a clean process environment baseline.
+
+### plugins/superagent
+
+$ ./node_modules/.bin/tsc --noEmit
+exit=0
+
+$ env -u GIT_CONFIG_GLOBAL ./node_modules/.bin/vitest run
+Test Files  62 passed (62)
+Tests       1239 passed (1239)
+exit=0
+
+$ env -u GIT_CONFIG_GLOBAL ./node_modules/.bin/tsdown
+exit=0
+
+### plugins/kanban
+
+$ ./node_modules/.bin/tsc --noEmit
+exit=0
+
+$ ./node_modules/.bin/vitest run
+Test Files  17 passed (17)
+Tests       163 passed (163)
+exit=0
+
+$ node build.mjs
+exit=0
+
+$ node scripts/check-schema.mjs
+exit=0
+
+$ node scripts/check-pipeline.mjs
+exit=0
+
+$ node scripts/check-client-bundle.mjs
+exit=0
+
+$ node scripts/check-package-contents.mjs
+exit=0
+
+### plugins/dsh-llm-antigravity-acp
+
+$ node scripts/build.mjs --check
+exit=0
+
+$ node --test --test-concurrency=1 tests/*.test.mjs
+tests 230, pass 230, fail 0
+exit=0
+
+$ node scripts/build.mjs
+exit=0
+
+Full logs and exit ledgers live in ../../.dsh-build/verification/.

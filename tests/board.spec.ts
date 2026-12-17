@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { BOARD_WORKSPACE, BoardMirror, type BoardStore, type BoardTools } from '../src/app/board.ts'
 import type { Assignment, Ticket } from '../src/core/index.ts'
+import { KV } from '../src/kv.ts'
+import { SettingsSchema } from '../src/policy.ts'
 
 const assignment = (overrides: Partial<Assignment> = {}): Assignment => ({ id: 'a', state: 'running', createdAt: '', ...overrides })
 const ticket = (overrides: Partial<Ticket> = {}): Ticket => ({ id: 't-1', title: 'Fix it', decisionId: 'd', mandate: { strength: 'explicit', policyVersion: 'v', basis: { via: 'listed' }, actor: { source: 'github', id: 'u' }, scope: '' },
@@ -17,13 +19,13 @@ function fakeBoard() {
   const board = { columns: [{ id: 'c1', title: 'Todo' }, { id: 'c2', title: 'In Progress' }, { id: 'c3', title: 'Review' }, { id: 'c4', title: 'Done' }],
     labels: [] as { name: string }[],
     cards: [] as { id: string; columnId: string; title: string; label: string | null; project: string | null; model: string | null;
-      recurrence?: { enabled?: boolean } | null }[] }
+      brief?: Record<string, unknown> | null; recurrence?: { enabled?: boolean } | null }[] }
   const tools: BoardTools = { get: name => {
     if (name === 'kanban_get') return { execute: async () => ({ board }) }
     if (name === 'kanban_add_label') return { execute: async (args) => { calls.push({ tool: name, args }); board.labels.push({ name: String(args.name) }); return { ok: true } } }
     if (name === 'kanban_add_card') return { execute: async (args) => { calls.push({ tool: name, args });
       const card = { id: `k${++seq}`, columnId: String(args.columnId ?? 'c1'), title: String(args.title), label: (args.label as string) ?? null,
-        project: (args.project as string) ?? null, model: (args.model as string) ?? null }
+        project: (args.project as string) ?? null, model: (args.model as string) ?? null, brief: (args.brief as Record<string, unknown>) ?? null }
       board.cards.push(card); return { cardId: card.id, board } } }
     if (name === 'kanban_move_card') return { execute: async (args) => { calls.push({ tool: name, args });
       board.cards.find(card => card.id === args.id)!.columnId = String(args.columnId); return { board } } }
@@ -31,9 +33,12 @@ function fakeBoard() {
       const card = board.cards.find(card => card.id === args.id)!; if (args.title !== undefined) card.title = String(args.title)
       card.label = (args.label as string) ?? card.label
       if (args.project !== undefined) card.project = args.project as string | null
-      if (args.model !== undefined) card.model = args.model as string | null; return { board } } }
+      if (args.model !== undefined) card.model = args.model as string | null
+      if (args.brief !== undefined) card.brief = args.brief as Record<string, unknown>
+      return { board } } }
     if (name === 'kanban_add_comment') return { execute: async (args) => { calls.push({ tool: name, args }); return { board } } }
     if (name === 'kanban_add_image') return { execute: async (args) => { calls.push({ tool: name, args }); return { ok: true, board } } }
+    if (name === 'kanban_attach_proof') return { execute: async (args) => { calls.push({ tool: name, args }); return { ok: true, board } } }
     return undefined
   } }
   return { calls, board, tools }
@@ -43,8 +48,8 @@ const stubStore = (current: Ticket): BoardStore & { saved: Ticket[] } => ({
   saved: [],
   tickets: { get: () => current, save: () => {}, list: () => [current], open: () => [current], active: () => [current] },
   triggers: { get: () => ({ id: 'x', source: 'github', threads: [], actor: { source: 'github', id: 'u' }, human: true, at: '', text: '', meta: {} }) },
-  settings: () => ({ sources: { github: { enabled: true, config: { repository: 'owner/parserrust' } } },
-    executor: { model: { provider: 'omnirouterv3', model: 'gemini-4-argon' } } }),
+  settings: () => ({ ...SettingsSchema.parse({}), sources: { github: { enabled: true, config: { repository: 'owner/parserrust' } } },
+    executor: { ...SettingsSchema.parse({}).executor, model: { provider: 'omnirouterv3', model: 'gemini-4-argon' } } }),
   get: () => undefined, set: () => {}, delete: () => {}, keys: () => [],
 })
 
@@ -87,6 +92,20 @@ describe('BoardMirror', () => {
     expect(board.cards[0]!.columnId).toBe('c4')
     expect(calls.filter(call => call.tool === 'kanban_add_card')).toHaveLength(1)
     expect(calls.some(call => call.tool === 'kanban_move_card' && call.args.columnId === 'c4')).toBe(true)
+  })
+
+  it('does not recreate a linked card that disappeared from the board', async () => {
+    const { calls, board, tools } = fakeBoard()
+    const store = stubStore(ticket())
+    const deleted: string[] = []
+    store.get = (name => name === KV.board.card('t-1') ? 'k9' : undefined) as BoardStore['get']
+    store.delete = name => { deleted.push(name) }
+    const mirror = new BoardMirror(() => tools, store, () => {})
+    mirror.sync('t-1')
+    await settled()
+    expect(board.cards).toHaveLength(0)
+    expect(calls.some(call => call.tool === 'kanban_add_card')).toBe(false)
+    expect(deleted).toEqual([])
   })
 
   it('rests a recurring card in the completion column while its ticket idles between runs', async () => {
@@ -170,5 +189,93 @@ describe('BoardMirror', () => {
       expect(calls.filter(call => call.tool === 'kanban_add_image')).toHaveLength(1)
     }
     finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  it('creates card with initial Living Brief and updates it from report', async () => {
+    const { calls, board, tools } = fakeBoard()
+    const open = ticket({
+      title: 'Implement OAuth Login',
+      execution: { name: 'wt-oauth', directory: '/state/wt-oauth', assignment: 'Add OAuth 2.0 PKCE flow' },
+      assignments: [assignment({
+        report: {
+          state: 'progress',
+          summary: 'TDD red phase complete',
+          at: '1',
+          brief: {
+            goal: 'Implement OAuth Login with PKCE',
+            context: 'Auth module in src/auth',
+            acceptanceCriteria: [
+              { id: 'crit-red', text: 'Write failing reproduction test', done: true },
+              { id: 'crit-green', text: 'Implement PKCE flow', done: false },
+            ],
+            decisions: ['Use standard crypto.subtle for SHA-256 challenge'],
+            openQuestions: [],
+            handoff: '',
+          },
+        },
+      })],
+    })
+    const mirror = new BoardMirror(() => tools, stubStore(open), () => {})
+    await mirror.sync('t-1')
+
+    // Initial card creation should include title as goal and assignment as context
+    const addCardCall = calls.find(call => call.tool === 'kanban_add_card')
+    expect(addCardCall?.args.brief).toMatchObject({
+      goal: 'Implement OAuth Login',
+      context: 'Add OAuth 2.0 PKCE flow',
+    })
+
+    // Report sync should call kanban_update_card with the worker brief
+    const updateCardCall = calls.find(call => call.tool === 'kanban_update_card' && call.args.brief)
+    expect(updateCardCall?.args.brief).toMatchObject({
+      goal: 'Implement OAuth Login with PKCE',
+      context: 'Auth module in src/auth',
+      acceptanceCriteria: [
+        { id: 'crit-red', text: 'Write failing reproduction test', done: true },
+        { id: 'crit-green', text: 'Implement PKCE flow', done: false },
+      ],
+      decisions: ['Use standard crypto.subtle for SHA-256 challenge'],
+    })
+    expect(board.cards[0]!.brief).toMatchObject({
+      goal: 'Implement OAuth Login with PKCE',
+    })
+  })
+
+  it('attaches verification proof artifacts (logs, PRs, handoff, diffs, code files) to the card', async () => {
+    const { calls, tools } = fakeBoard()
+    const open = ticket({
+      title: 'Add BigGeek competitor',
+      execution: { name: 'wt-bg', directory: '/state/wt-bg', assignment: '' },
+      assignments: [assignment({
+        report: {
+          state: 'ready',
+          summary: 'PR #8 ready: https://github.com/IvanNewGithub/parserrust/pull/8. All tests passed.',
+          at: '1',
+          files: ['cargo_test.log', 'patch.diff', 'config/suppliers.yaml'],
+          brief: {
+            goal: 'Add BigGeek',
+            context: '',
+            acceptanceCriteria: [{ id: 'c1', text: 'All green', done: true }],
+            decisions: [],
+            openQuestions: [],
+            handoff: 'Verify with cargo test -p http-parser',
+          },
+        },
+      })],
+    })
+    const mirror = new BoardMirror(() => tools, stubStore(open), () => {})
+    await mirror.sync('t-1')
+
+    const proofCalls = calls.filter(call => call.tool === 'kanban_attach_proof')
+    // test_log for .log file
+    expect(proofCalls.some(c => c.args.name === 'cargo_test.log' && c.args.type === 'test_log')).toBe(true)
+    // diff for .diff file
+    expect(proofCalls.some(c => c.args.name === 'patch.diff' && c.args.type === 'diff')).toBe(true)
+    // custom for code/config files
+    expect(proofCalls.some(c => c.args.name === 'suppliers.yaml' && c.args.type === 'custom')).toBe(true)
+    // diff for Pull Request URL in summary
+    expect(proofCalls.some(c => String(c.args.name).includes('Pull Request') && c.args.type === 'diff' && c.args.uri === 'https://github.com/IvanNewGithub/parserrust/pull/8')).toBe(true)
+    // test_log for handoff verification
+    expect(proofCalls.some(c => c.args.name === 'Verification Handoff' && c.args.type === 'test_log' && c.args.description === 'Verify with cargo test -p http-parser')).toBe(true)
   })
 })

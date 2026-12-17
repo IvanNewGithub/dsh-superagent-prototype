@@ -66,3 +66,10 @@ it('inherits the host when unset and fails unavailable routes before recording a
   await expect(initializeRoleModel(ctx, agent, { provider: 'unknown', model: 'x' })).rejects.toThrow('unknown provider')
   expect(agent.session.snapshotEvents().some(event => event.type === 'model/selection')).toBe(false)
 })
+it('carries a role model\'s reasoning effort through resolution into the first request', async () => {
+  const { ctx, agent, resolve, request } = await fixture()
+  await initializeRoleModel(ctx, agent, { provider: 'worker-provider', model: 'worker-model', reasoningEffort: 'high' })
+  // The configured effort reaches the provider resolution and the assembled first request.
+  expect(resolve).toHaveBeenCalledWith({ provider: 'worker-provider', model: 'worker-model', reasoningEffort: ReasoningEffortId('high') })
+  expect(await request()).toEqual({ provider: 'worker-provider', model: 'worker-model', reasoningEffort: ReasoningEffortId('high') })
+})

@@ -6,11 +6,11 @@ import { stopSubagents, untilQuiet } from '../src/executor/background.ts'
 import { jobRegistry } from './fixtures/host.ts'
 
 /** A context with DSH's job registry and subagents, and an idle worker agent with one live subagent, `child-1`. */
-function setup(waitForChildren: (agent: Agent) => Promise<boolean>, drainChildren: () => Promise<void> = async () => {}) {
+function setup(waitForTreeWork: (agent: Agent) => Promise<boolean>, interrupt: (id: string) => void = () => {}) {
   const jobs = jobRegistry()
   const agent = { id: 'worker-t1', status: 'idle', whenIdle: async () => {}, inbox: { nextTurn: [], nextStep: [] }, cancel: vi.fn() } as unknown as
     Agent & { status: string; cancel: ReturnType<typeof vi.fn> }
-  const subagents = { waitForChildren: vi.fn(waitForChildren), listChildren: async () => [{ id: 'child-1' }], drainChildren: vi.fn(drainChildren) }
+  const subagents = { waitForTreeWork: vi.fn(waitForTreeWork), listDescendants: async () => [{ id: 'child-1' }], interrupt: vi.fn(interrupt) }
   const services: Record<string, unknown> = { jobs: jobs.service, subagents }
   const ctx = { get: (name: string) => services[name], agents: { get: () => agent } } as unknown as Context
   return { ctx, agent, jobs, subagents }
@@ -59,19 +59,26 @@ it('joins a worker\'s subagents once for the looks that wait on them, as DSH can
     stop.abort()
     expect(await quiet).toBe(false)
   }
-  expect(subagents.waitForChildren).toHaveBeenCalledTimes(1)
+  expect(subagents.waitForTreeWork).toHaveBeenCalledTimes(1)
 })
 
 it('gives up a release of subagents that does not end within 10 seconds, and cancels the turn their ends woke', async () => {
-  const { ctx, agent } = setup(async () => false, () => new Promise(() => {}))
+  // The release waits for the worker's idle; while a subagent's end wakes it and the turn runs on, the bound ends the wait.
+  const { ctx, agent, subagents } = setup(async () => false)
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  let idle!: () => void
+  const idleWait = new Promise<void>(resolve => { idle = resolve })
+  ;(agent as { status: string; whenIdle: () => Promise<void> }).status = 'running'
+  ;(agent as { whenIdle: () => Promise<void> }).whenIdle = () => idleWait
   try {
     let stopped = false
     const stopping = stopSubagents(ctx, agent).then(() => { stopped = true })
     await vi.advanceTimersByTimeAsync(9_999)
     expect(stopped).toBe(false)
     await vi.advanceTimersByTimeAsync(1)
+    idle(); (agent as { status: string }).status = 'idle'
     await stopping
   } finally { vi.useRealTimers() }
   expect(agent.cancel).toHaveBeenCalledWith({ kind: 'user' }, { keepInbox: false })
+  expect(subagents.interrupt).toHaveBeenCalledWith('child-1', { kind: 'ancestor', agent })
 })

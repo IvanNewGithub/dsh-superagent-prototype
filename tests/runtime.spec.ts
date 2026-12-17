@@ -399,6 +399,28 @@ it('stops a ticket on a person\'s instruction for good, and resumes an ended one
   expect(resumed.inputs.map(input => input.kind)).toContain('resumed')
 })
 
+it('ends a ticket whose kanban card was closed before recovery, so restart does not relaunch its worker', async () => {
+  const { ticket, sessionId } = await acceptedTicket()
+  writeFileSync(join(directory, '.dsh-kanban.json'), JSON.stringify({
+    completedColumnId: 'done',
+    columns: [{ id: 'todo', title: 'Todo' }, { id: 'doing', title: 'In Progress' }, { id: 'done', title: 'Done' }],
+    labels: [],
+    cards: [{ id: 'k1', columnId: 'doing', title: 'Task dragged back by the mirror' }],
+    activities: [
+      { cardId: 'k1', type: 'card_moved', source: 'human', from: 'In Progress', to: 'Done' },
+      { cardId: 'k1', type: 'card_moved', source: 'agent', from: 'Done', to: 'In Progress' },
+    ],
+  }))
+  runtime.store.set(KV.board.card(ticket.id), 'k1')
+  const settings = runtime.store.settings()
+  runtime.store.saveSettings({ ...settings, sources: { ...settings.sources, kanban: { enabled: true, config: { path: directory, inbox: 'Todo', pollSeconds: 10 } } } })
+  controller.create.mockClear()
+  const next = await restart()
+  await next.ready
+  expect(next.store.tickets.get(ticket.id)!.ended).toMatchObject({ by: 'human', outcome: 'stopped', reason: expect.stringContaining('k1') })
+  expect(controller.create.mock.calls.map(([input]) => input.sessionId)).not.toContain(sessionId)
+})
+
 it('tells live workers about policy changes instead of revoking them and restarts in-flight assessments', async () => {
   const { ticket, sessionId } = await acceptedTicket()
   const pending = feishu('8', '新观察', { mentions: [], sender_id: MEMBER, root_id: undefined })
@@ -1457,7 +1479,7 @@ it('restarts a worker that was mid-work when the host stopped with the recovery 
 it('keeps the report of a blocked, failed or ready worker whose turn ends, and relays nothing more', async () => {
   for (const state of ['blocked', 'failed', 'ready'] as const) {
     const { ticket, sessionId } = await acceptedTicket(feishu(String(20 + ['blocked', 'failed', 'ready'].indexOf(state)), `@bot 修 ${state}`, { root_id: undefined }))
-    await runTool(sessionId, 'orchestrator_report', { state, summary: `${state} report`, ...state === 'ready' ? { checks: ['verified'] } : {} })
+    await runTool(sessionId, 'orchestrator_report', { state, ...(state === 'ready' ? { checks: ['verified'] } : {}), summary: `${state} report` })
     const relayed = relays(runtime.masterId).length
     const agent = agents.get(sessionId)! as { status: string }
     agent.status = 'idle'

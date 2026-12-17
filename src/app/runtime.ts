@@ -41,6 +41,7 @@ import { Outbox } from './outbox.ts'
 import { Passes } from './passes.ts'
 import { Setup } from './setup.ts'
 import { feishuSettings } from '../sources/feishu.ts'
+import { KanbanConfigSchema, readBoard, reconcileClosedCards } from '../sources/kanban.ts'
 import { health, type Health, type SourceContext, type SourceHost } from '../sources/host.ts'
 import { Sessions } from './sessions.ts'
 import { Settings } from './settings.ts'
@@ -210,6 +211,20 @@ export class Runtime extends Service implements SourceHost {
   private closing(): boolean { return this.closingFlag }
   /** Hold evaluation, dispatch, and outbound delivery while paused or awaiting setup; sources still record incoming triggers. */
   private paused(): boolean { return !this.setup.configured() || this.store.settings().paused }
+  /** Applies board close actions already persisted in the board file before recovery decides which open tickets restart. */
+  private async reconcileKanbanClosures(): Promise<void> {
+    const stored = this.store.settings().sources.kanban
+    if (stored?.enabled === false) return
+    const parsed = KanbanConfigSchema.safeParse(stored?.config ?? {})
+    const config = parsed.success ? parsed.data : KanbanConfigSchema.parse({})
+    const board = await readBoard(config.path)
+    if (!board) return
+    reconcileClosedCards(board, {
+      tickets: { open: () => this.store.tickets.open(), stop: (id, reason) => { this.engine.stopTicket(id, reason) } },
+      triggers: { get: id => this.store.triggers.get(id) },
+      state: { get: name => this.store.get(name) },
+    })
+  }
   private async initialize(): Promise<void> {
     // Register management HTTP routes before setup completes so operators can fix setup problems in the UI.
     this.disposers.push(registerHttp(this.ctx, this.httpHost()))
@@ -230,6 +245,8 @@ export class Runtime extends Service implements SourceHost {
     for (const id of this.settings.syncable()) await this.settings.sync(id).catch(() => { /* sync() records its failure in health. */ })
     // If stop() was called while awaiting setup, session creation, or policy sync, do not start background loops.
     if (this.closing()) return
+    try { await this.reconcileKanbanClosures() }
+    catch (error) { this.ctx.logger.warn('dsh-superagent: Kanban closure reconciliation failed: %s', String(error)) }
     this.executor.resume()
     this.passes.start()
     this.effects.start()

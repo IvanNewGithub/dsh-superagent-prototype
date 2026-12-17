@@ -2,10 +2,12 @@
 import { key } from './ids.ts'
 import { UserError } from './errors.ts'
 import { latestAssignment, liveTicket, runningAssignment } from './model.ts'
-import type { ReportState, Ticket } from './model.ts'
+import type { LivingBriefReport, ReportState, Ticket } from './model.ts'
 import { EnginePart, type EngineOptions } from './part.ts'
 import type { Replies } from './replies.ts'
 import { automatic, type Tickets } from './tickets.ts'
+
+export type { LivingBriefReport } from './model.ts'
 
 /** What an Assignment reports: a worker's report, or the Executor's own (`waiting` after an idle turn, `failed` after an error). */
 export interface WorkerReport {
@@ -21,6 +23,8 @@ export interface WorkerReport {
   files?: string[]
   /** Verifications the worker ran, one line each naming what was checked and its outcome; evidence for a `ready` report. */
   checks?: string[]
+  /** Living Brief (Живое ТЗ) of the task: goal, context, acceptance criteria, decisions, open questions, handoff. */
+  brief?: LivingBriefReport
 }
 const RECOVERY_NOTE = 'The host restarted during this ticket. Inspect the current worktree, git history and GitHub state before continuing. Do not repeat an already completed external operation. Finish the original assignment and report its status.'
 
@@ -125,7 +129,7 @@ export class Assignments extends EnginePart {
     if (previous && previous.id !== attention?.id) this.replies.withdrawAttention(previous.id)
     assignment.report = { state: report.state, summary: report.summary, at,
       ...(report.files?.length ? { files: report.files.slice(0, 50) } : {}),
-      ...(report.checks?.length ? { checks: report.checks.slice(0, 50) } : {}) }
+      ...(report.brief ? { brief: report.brief } : {}) }
     ticket.updatedAt = at
     if (report.answers && !ticket.answers?.includes(report.answers)) ticket.answers = [...ticket.answers ?? [], report.answers]
     if (report.answers) this.takeUp(ticketId, report.answers)

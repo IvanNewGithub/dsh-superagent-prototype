@@ -101,6 +101,7 @@ const RULES: [rule: string, file: string, says: string[], gone?: string[]][] = [
   ['Feishu is read as the bot, never as a person', 'cli', ['Feishu использует --as bot; недоступный контент не авторизует переход на личность пользователя.']],
   ['Every GitHub message says an automated agent wrote it', 'team/communication',
     ['Начинай каждое сообщение, публикуемое на GitHub — включая комментарии, ответы в ревью и описания PR, — со строки: This is by an automated agent, not a human.']],
+  ['The orchestrator fills the Living Brief when setting tasks', 'orchestrator', ['Ставя задачи через kanban_add_card, обязательно заполняй Живое ТЗ']],
   ['Removed rules stay removed', '*', [], ['at most three investigation/implementation rounds', 'continue dispatch until explicitly instructed', 'page-size']],
 ]
 const textOf = (file: string) => file === '*' ? composePrompt(defaultPrompts(), 'orchestrator') + composePrompt(defaultPrompts(), 'worker')
@@ -112,7 +113,7 @@ it.each(RULES)('%s (%s)', (_rule, file, says, gone = []) => {
 })
 
 it('keeps each role\'s own instructions short', () => {
-  expect(masterPrompt.length).toBeLessThan(1400)
+  expect(masterPrompt.length).toBeLessThan(1500)
   expect(workerPrompt.length).toBeLessThan(1200)
 })
 

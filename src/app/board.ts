@@ -1,7 +1,9 @@
 /** Mirrors ticket lifecycle onto the shared dsh-kanban board through that plugin's tools when it is installed. */
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { copyFile, mkdir } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, resolve } from 'node:path'
-import { key, latestReport, ticketStage, type Ticket } from '../core/index.ts'
+import { key, latestReport, ticketStage, type Assignment, type LivingBriefReport, type Ticket } from '../core/index.ts'
 import { KV, type Key } from '../kv.ts'
 import type { Store } from './store.ts'
 
@@ -11,8 +13,10 @@ export const BOARD_WORKSPACE = '/Users/ivannazarov/Kanban'
 const IMAGE = new Set(['.png', '.jpg', '.jpeg', '.webp'])
 /** Board-workspace directory mirrored image attachments are copied into, since kanban_add_image requires workspace-relative paths. */
 const ASSETS = '.dsh-assets'
+const execFileAsync = promisify(execFile)
 
-interface BoardCard { id: string; columnId: string; title: string; label?: string | null; project?: string | null; model?: string | null;
+interface BoardCard { id: string; columnId: string; title: string; label?: string | null; project?: string | null; model?: string | null; effort?: string | null;
+  worktree?: { enabled?: boolean; branchName?: string | null; worktreePath?: string | null } | null
   recurrence?: { enabled?: boolean; runCount?: number } | null }
 interface BoardView {
   columns?: { id: string; title: string }[]
@@ -28,8 +32,7 @@ export interface BoardTools { get(name: string): BoardTool | undefined }
 export interface BoardStore {
   tickets: Pick<Store['tickets'], 'get' | 'save' | 'list' | 'open' | 'active'>
   triggers: Pick<Store['triggers'], 'get'>
-  settings(): { sources: Record<string, { enabled: boolean; config: Record<string, unknown> }>
-    executor?: { model?: { provider: string; model: string } | null } }
+  settings: Store['settings']
   get: Store['get']
   set: Store['set']
   delete: Store['delete']
@@ -81,7 +84,7 @@ export class BoardMirror {
     }
   }
 
-  private call(name: string, args: Record<string, unknown>) {
+  private async call(name: string, args: Record<string, unknown>): Promise<{ ok?: boolean; cardId?: string; board?: BoardView } | undefined> {
     return boardCall(this.tools(), name, { workspace: this.workspace, ...args })
   }
 
@@ -116,22 +119,108 @@ export class BoardMirror {
     return model ? `${model.provider}/${model.model}` : undefined
   }
 
+  /** The reasoning effort the ticket's worker runs, as the card's `effort` field: its override, else the configured default's. */
+  private effortOf(ticket: Ticket): string | undefined {
+    const override = this.store.triggers.get(ticket.origin.triggerId)?.meta?.effort
+    if (typeof override === 'string' && override.trim()) return override.trim()
+    return this.store.settings().executor?.model?.reasoningEffort
+  }
+
   /** Comments the ticket's milestones on its card once each: the latest worker report with its files, then its ending outcome. */
   private async note(ticket: Ticket, cardId: string) {
     let seen = this.store.get(KV.board.note(ticket.id)) ?? ''
     const report = latestReport(ticket)
-    if (report && !seen.includes(`report:${report.at}`)) {
+    const reportToken = `${cardId}:report:${report?.at}`
+    if (report && !seen.includes(reportToken)) {
       const files = (report.files ?? [])
         .map(file => isAbsolute(file) ? file : ticket.execution?.directory ? resolve(ticket.execution.directory, file) : file)
       const listing = files.length ? `\n\n**Files:**\n${files.map(file => `- \`${file}\``).join('\n')}` : ''
       await this.call('kanban_add_comment', { id: cardId, content: `${report.state}: ${report.summary}${listing}`.slice(0, 1900) })
       await this.attachImages(cardId, files)
-      seen = `${seen}|report:${report.at}`
+      await this.attachProofs(ticket, cardId, files, report)
+      if (report.brief) await this.syncBrief(cardId, report.brief)
+      seen = `${seen}|${reportToken}`
       this.store.set(KV.board.note(ticket.id), seen)
     }
-    if (ticket.ended && !seen.includes('ended:')) {
+    const endedToken = `${cardId}:ended:${ticket.ended?.at}`
+    if (ticket.ended && !seen.includes(endedToken)) {
       await this.call('kanban_add_comment', { id: cardId, content: `${ticket.ended.outcome}${ticket.ended.reason ? ` — ${ticket.ended.reason}` : ''}` })
-      this.store.set(KV.board.note(ticket.id), `${seen}|ended:${ticket.ended.at}`)
+      this.store.set(KV.board.note(ticket.id), `${seen}|${endedToken}`)
+    }
+  }
+
+  /** Synchronizes the Living Brief reported by the worker to the Kanban card. */
+  private async syncBrief(cardId: string, brief: LivingBriefReport) {
+    await this.call('kanban_update_card', {
+      id: cardId,
+      brief: {
+        ...(brief.goal !== undefined ? { goal: brief.goal } : {}),
+        ...(brief.context !== undefined ? { context: brief.context } : {}),
+        ...(brief.acceptanceCriteria !== undefined ? { acceptanceCriteria: brief.acceptanceCriteria } : {}),
+        ...(brief.decisions !== undefined ? { decisions: brief.decisions } : {}),
+        ...(brief.openQuestions !== undefined ? { openQuestions: brief.openQuestions } : {}),
+        ...(brief.handoff !== undefined ? { handoff: brief.handoff } : {}),
+      },
+    }).catch((error: unknown) => { this.warn(error) })
+  }
+
+  /** Attaches verification proof artifacts (logs, diffs, PRs, handoffs, modified files) to the card. */
+  private async attachProofs(ticket: Ticket, cardId: string, files: string[], report?: Assignment['report']) {
+    for (const file of new Set(files)) {
+      const ext = extname(file).toLowerCase()
+      if (['.log', '.txt'].includes(ext)) {
+        await this.call('kanban_attach_proof', {
+          id: cardId,
+          name: basename(file),
+          type: 'test_log',
+          uri: file,
+          description: `Test log for ${ticket.title}`,
+        }).catch((error: unknown) => { this.warn(error) })
+      } else if (['.diff', '.patch'].includes(ext)) {
+        await this.call('kanban_attach_proof', {
+          id: cardId,
+          name: basename(file),
+          type: 'diff',
+          uri: file,
+          description: `Git patch for ${ticket.title}`,
+        }).catch((error: unknown) => { this.warn(error) })
+      } else if (!IMAGE.has(ext)) {
+        await this.call('kanban_attach_proof', {
+          id: cardId,
+          name: basename(file),
+          type: 'custom',
+          uri: file,
+          description: `Artifact for ${ticket.title}`,
+        }).catch((error: unknown) => { this.warn(error) })
+      }
+    }
+
+    if (report) {
+      const prMatch = report.summary?.match(/https?:\/\/github\.com\/[^\s)]+\/pull\/\d+/i)
+      if (prMatch) {
+        const prUrl = prMatch[0]
+        const num = prUrl.match(/pull\/(\d+)/i)?.[1]
+        const prNumber = num ? `#${num}` : ''
+        await this.call('kanban_attach_proof', {
+          id: cardId,
+          name: `Pull Request ${prNumber}`.trim(),
+          type: 'diff',
+          uri: prUrl,
+          description: `PR created and verified for ${ticket.title}`,
+        }).catch((error: unknown) => { this.warn(error) })
+      }
+
+      if (report.brief?.handoff && report.brief.handoff.trim().length > 0) {
+        const dir = ticket.execution?.directory
+        const uri = dir ? `${dir}#handoff` : `ticket:${ticket.id}#handoff`
+        await this.call('kanban_attach_proof', {
+          id: cardId,
+          name: 'Verification Handoff',
+          type: 'test_log',
+          uri,
+          description: report.brief.handoff.slice(0, 1000),
+        }).catch((error: unknown) => { this.warn(error) })
+      }
     }
   }
 
@@ -169,6 +258,7 @@ export class BoardMirror {
     const label = this.projectOf(ticket)
     const project = this.projectPath(ticket)
     const model = this.modelOf(ticket)
+    const effort = this.effortOf(ticket)
     const linked = this.store.get(KV.board.card(ticket.id))
     const card = view.cards?.find(card => card.id === linked)
       ?? view.cards?.find(card => card.id === this.originCard(ticket))
@@ -193,8 +283,19 @@ export class BoardMirror {
     // The label must exist before any card call references it, whether the card is created or adopted.
     if (label && !view.labels?.some(item => item.name === label)) await this.call('kanban_add_label', { name: label })
     if (!card) {
-      const created = await this.call('kanban_add_card', { title, note: this.link(ticket),
-        ...(label ? { label } : {}), ...(project ? { project } : {}), ...(model ? { model } : {}), ...(columnId ? { columnId } : {}) })
+      // A previously linked or board-originated card that is gone was removed on the board; recreating it would resurrect
+      // the human's deletion. Keep the link so the Kanban Source can still attribute that deletion to this ticket.
+      if (linked || this.originCard(ticket)) return
+      const initialBrief = {
+        goal: ticket.title,
+        context: ticket.execution?.assignment ? ticket.execution.assignment.slice(0, 1000) : '',
+        acceptanceCriteria: [],
+        decisions: [],
+        openQuestions: [],
+        handoff: '',
+      }
+      const created = await this.call('kanban_add_card', { title, note: this.link(ticket), brief: initialBrief,
+        ...(label ? { label } : {}), ...(project ? { project } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(columnId ? { columnId } : {}) })
       const id = created?.cardId ?? created?.board?.cards?.find(card => card.title === title)?.id
       if (id) { this.store.set(KV.board.card(ticket.id), id); await this.note(ticket, id) }
       return
@@ -214,9 +315,31 @@ export class BoardMirror {
     // Fields the mirror owns follow the ticket; a project or model the person picked is kept when the ticket leaves it unset.
     const diff = {
       ...(card.title === title ? {} : { title }), ...(label ? { label } : {}),
-      ...(project && card.project !== project ? { project } : {}), ...(model && card.model !== model ? { model } : {}) }
-    if (card.title !== title || (label && card.label !== label) || diff.project !== undefined || diff.model !== undefined)
+      ...(project && card.project !== project ? { project } : {}), ...(model && card.model !== model ? { model } : {}),
+      ...(effort && card.effort !== effort ? { effort } : {}) }
+    if (card.title !== title || (label && card.label !== label) || diff.project !== undefined || diff.model !== undefined || diff.effort !== undefined)
       await this.call('kanban_update_card', { id: card.id, ...diff })
+    this.store.set(KV.board.worktree(ticket.id), card.worktree?.enabled ? '1' : '0')
+    let branchName = card.worktree?.branchName
+    if (!branchName && ticket.execution?.directory) {
+      const name = ticket.execution.name
+      try {
+        const { stdout } = await execFileAsync('git', ['-C', ticket.execution.directory, 'branch', '--list', '-a', `*${name}*`], { encoding: 'utf8' })
+        const lines = stdout.trim().split('\n').map(line => line.replace(/^[*+\s]+/, '').replace(/^remotes\/origin\//, '').trim()).filter(Boolean)
+        if (lines.length) branchName = lines[0]
+      } catch (error) {
+        // Branch detection is best-effort: a non-git directory or a failed lookup leaves the card's recorded branch untouched.
+        void error
+      }
+    }
+    if (ticket.execution?.directory && branchName && (card.worktree?.branchName !== branchName || !card.worktree?.worktreePath)) {
+      await this.call('kanban_update_worktree', {
+        id: card.id,
+        enabled: true,
+        worktreePath: ticket.execution.directory,
+        branchName,
+      }).catch((error: unknown) => { this.warn(error) })
+    }
     await this.note(ticket, card.id)
   }
 }

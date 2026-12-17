@@ -250,14 +250,22 @@ export class DshExecutor implements Executor {
     const workspaces = this.host.context.workspaceRegistry.list() as { title: string; path: string }[]
     return workspaces.find(workspace => workspace.title === path || basename(workspace.path) === path)?.path
   }
-  /** Parses a Trigger's `model:` hint into a role model override: `provider/model`, or a bare model under the configured worker provider. */
+  /**
+   * Parses a Trigger's `model:` hint into a role model override: `provider/model`, or a bare model under the configured
+   * worker provider. An explicit `effort:` hint or the configured worker default's reasoning effort rides along when the
+   * card does not name its own; the card's model wins over the default's provider and model, but its effort falls back to
+   * the default's so a card-level model override does not silently drop the reasoning level.
+   */
   private workerModel(meta: Record<string, unknown> | undefined): RoleModel | undefined {
     const value = meta?.model
     if (typeof value !== 'string' || !value.trim()) return undefined
     const text = value.trim(), slash = text.indexOf('/')
-    if (slash > 0) return { provider: text.slice(0, slash), model: text.slice(slash + 1) }
-    const provider = this.host.store.settings().executor.model?.provider
-    return provider ? { provider, model: text } : undefined
+    const configured = this.host.store.settings().executor.model
+    const effort = typeof meta?.effort === 'string' && meta.effort.trim() ? meta.effort.trim()
+      : configured?.reasoningEffort
+    if (slash > 0) return { provider: text.slice(0, slash), model: text.slice(slash + 1), ...(effort ? { reasoningEffort: effort } : {}) }
+    const provider = configured?.provider
+    return provider ? { provider, model: text, ...(effort ? { reasoningEffort: effort } : {}) } : undefined
   }
   /**
    * Runs the configured `executor.prepare` command for a new ticket workspace in its parent directory with the ticket's

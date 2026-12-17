@@ -3,9 +3,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { key, type Trigger } from '../core/index.ts'
+import { key, type Ticket, type Trigger } from '../core/index.ts'
 import { BOARD_WORKSPACE } from '../app/board.ts'
-import { KV } from '../kv.ts'
+import { KV, type Key } from '../kv.ts'
 import { pause } from './poll.ts'
 import { sourceContext, type SourceContext } from './host.ts'
 import type { SourceKind } from './kind.ts'
@@ -15,7 +15,7 @@ export const SOURCE = 'kanban'
 const MIRROR_TAG = /\[T-[0-9a-f]{6,}\]/i
 const BOARD_FILE = '.dsh-kanban.json'
 
-const KanbanConfigSchema = z.object({
+export const KanbanConfigSchema = z.object({
   /** Path of the workspace holding the shared board file. */
   path: z.string().min(1).default(BOARD_WORKSPACE),
   /** Title of the column whose untagged cards become Triggers. */
@@ -26,13 +26,22 @@ export type KanbanConfig = z.infer<typeof KanbanConfigSchema>
 interface BoardCardBrief { goal?: string; context?: string;
   acceptanceCriteria?: { id?: string; text?: string; done?: boolean }[] | null;
   decisions?: string[]; openQuestions?: string[]; handoff?: string }
-interface BoardCardFile { id: string; columnId: string; title: string; note?: string; createdAt?: string; project?: string | null; model?: string | null;
-  brief?: BoardCardBrief | null;
-  recurrence?: { enabled?: boolean; runCount?: number; lastTriggeredAt?: string | null } | null }
-interface BoardFile { columns?: { id: string; title: string }[]; cards?: BoardCardFile[] }
+interface BoardCardFile { id: string; columnId: string; title: string; note?: string; createdAt?: string; project?: string | null; model?: string | null; effort?: string | null;
+  status?: string | null; kind?: string | null; brief?: BoardCardBrief | null;
+  recurrence?: { enabled?: boolean; runCount?: number; lastTriggeredAt?: string | null } | null;
+  worktree?: { enabled?: boolean; branchName?: string | null; worktreePath?: string | null; baseBranch?: string | null } | null }
+interface BoardActivity { cardId?: string | null; type?: string; source?: string; from?: string | null; to?: string | null }
+interface BoardFile { columns?: { id: string; title: string }[]; cards?: BoardCardFile[]; completedColumnId?: string | null; activities?: BoardActivity[] }
+
+/** The runtime state closure reconciliation reads, and the stop action it takes for a person's board action. */
+export interface KanbanClosureHost {
+  tickets: { open(): Ticket[]; stop(id: string, reason?: string): void }
+  triggers: { get(id: string): Trigger | undefined }
+  state: { get<V>(name: Key<V>): V | undefined }
+}
 
 /** A `key: value` line in a card's title or note, folded into the Trigger's `meta`; `dir:` and `path:` mean `project:`. */
-const HINT = /^\s*(project|dir|path|model)\s*[:=]\s*(\S[^\n]*)$/gim
+const HINT = /^\s*(project|dir|path|model|effort)\s*[:=]\s*(\S[^\n]*)$/gim
 const HINT_KEY: Record<string, string> = { dir: 'project', path: 'project' }
 
 /** Renders a card's Living Brief for trigger delivery; empty when no field carries text. */
@@ -57,7 +66,13 @@ const briefText = (brief: BoardCardBrief | null | undefined): string => {
 
 /** A card filed in the inbox by a person or the main Session reads as a direct request to the agent. */
 const cardTrigger = (card: BoardCardFile, run = 0): Trigger => {
-  const meta: Record<string, unknown> = { cardId: card.id }
+  const meta: Record<string, unknown> = {
+    cardId: card.id,
+    worktreeEnabled: Boolean(card.worktree?.enabled),
+  }
+  if (card.worktree?.branchName) meta.branchName = card.worktree.branchName
+  if (card.kind) meta.kind = card.kind
+  if (card.status) meta.status = card.status
   // A re-queued recurring card can still carry a stale [T-] mirror tag; it marks the previous cycle.
   const title = run > 0 ? card.title.replace(MIRROR_TAG, '').trim() : card.title
   const raw = card.note ? `${title}\n\n${card.note}` : title
@@ -72,6 +87,7 @@ const cardTrigger = (card: BoardCardFile, run = 0): Trigger => {
   // The dialog's Project and Model selects are explicit choices and outrank `key:` lines in the text.
   if (typeof card.project === 'string' && card.project.trim()) meta.project = card.project.trim()
   if (typeof card.model === 'string' && card.model.trim()) meta.model = card.model.trim()
+  if (typeof card.effort === 'string' && card.effort.trim()) meta.effort = card.effort.trim()
   if (run > 0) meta.run = run
   return { id: run > 0 ? key('kanban-card', card.id, String(run)) : key('kanban-card', card.id), source: SOURCE,
     threads: [{ source: SOURCE, id: `card:${card.id}` }], actor: { source: SOURCE, id: 'board' }, human: true,
@@ -99,18 +115,64 @@ export const kanbanKind: SourceKind<KanbanConfig> = {
   },
 }
 
-/** Reads the board file and receives every unseen untagged inbox card once; a missing file is not an error. */
-export async function poll(ctx: SourceContext, config: KanbanConfig): Promise<void> {
-  const raw = await readFile(join(config.path, BOARD_FILE), 'utf8').catch((error: { code?: string }) => {
+/** Reads the shared board file; a missing file is not an error. */
+export async function readBoard(path: string): Promise<BoardFile | undefined> {
+  const raw = await readFile(join(path, BOARD_FILE), 'utf8').catch((error: { code?: string }) => {
     if (error?.code === 'ENOENT') return undefined
     throw error
   })
-  if (!raw) { ctx.report('kanban', { state: 'ready', detail: 'No board file yet' }); return }
-  const board = JSON.parse(raw) as BoardFile
+  return raw ? JSON.parse(raw) as BoardFile : undefined
+}
+
+/**
+ * Ends tickets whose board card a person closed, paused, or deleted. Agent mirror moves are ignored: a recurring card
+ * resting in the completion column is not a close, and a human move there still counts if the mirror already dragged the card back.
+ * @returns the stopped ticket ids.
+ */
+export function reconcileClosedCards(board: BoardFile, host: KanbanClosureHost): string[] {
+  // A missing field means a board file written before completion columns existed; an explicit null means none was chosen.
+  const completionId = board.completedColumnId === undefined
+    ? board.columns?.find(column => column.title === 'Done')?.id
+    : board.completedColumnId ?? undefined
+  const completionTitle = board.columns?.find(column => column.id === completionId)?.title
+  const cards = new Map((board.cards ?? []).map(card => [card.id, card]))
+  const stopped: string[] = []
+  for (const ticket of host.tickets.open()) {
+    const origin = host.triggers.get(ticket.origin.triggerId)
+    const originCard = origin?.source === SOURCE && typeof origin.meta.cardId === 'string' ? origin.meta.cardId : undefined
+    const cardId = host.state.get(KV.board.card(ticket.id)) ?? originCard
+    if (!cardId) continue
+    const card = cards.get(cardId)
+    const activities = (board.activities ?? []).filter(activity => activity.cardId === cardId)
+    let movedToDone = -1
+    let movedBack = -1
+    activities.forEach((activity, index) => {
+      if (activity.type !== 'card_moved' || activity.source !== 'human') return
+      if (activity.to === completionTitle) movedToDone = index
+      else if (movedToDone >= 0) movedBack = index
+    })
+    const manuallyDone = movedToDone >= 0 && movedToDone > movedBack
+    const deleted = !card && activities.some(activity => activity.type === 'card_deleted' && activity.source === 'human')
+    const inactive = card?.status === 'draft' || card?.status === 'paused'
+    const resting = !!completionId && card?.columnId === completionId && !card.recurrence?.enabled
+    if (!manuallyDone && !deleted && !inactive && !resting) continue
+    host.tickets.stop(ticket.id, `Kanban card ${cardId} was closed on the board`)
+    stopped.push(ticket.id)
+  }
+  return stopped
+}
+
+/** Reads the board file, stops tickets their card closed, and receives every unseen untagged inbox card once. */
+export async function poll(ctx: SourceContext, config: KanbanConfig): Promise<void> {
+  const board = await readBoard(config.path)
+  if (!board) { ctx.report('kanban', { state: 'ready', detail: 'No board file yet' }); return }
+  reconcileClosedCards(board, ctx)
   const inboxId = board.columns?.find(column => column.title === config.inbox)?.id ?? board.columns?.[0]?.id
   if (!inboxId) { ctx.report('kanban', { state: 'ready', detail: 'Board has no columns' }); return }
   let received = 0
   for (const card of board.cards ?? []) {
+    // Inactive cards (drafts, paused, observations) are preserved for review and never trigger a worker ticket
+    if (card.status === 'draft' || card.status === 'paused' || card.kind === 'observation') continue
     // A bumped runCount starts a new cycle: it outranks both the seen mark and a stale [T-] mirror tag.
     const run = card.recurrence?.enabled ? card.recurrence.runCount ?? 0 : 0
     if (card.columnId !== inboxId || (run === 0 && MIRROR_TAG.test(card.title))) continue

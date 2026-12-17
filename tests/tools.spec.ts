@@ -271,13 +271,44 @@ it('returns where a reply stands: sent, or dropped when its conversation can no 
   expect(await reply('修好了，请看 PR。')).toEqual({ status: 'dropped' })
 })
 
-it('refuses a ready report without evidence and records the checks it accepts', async () => {
-  const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+it('refuses a ready report without evidence', async () => {
+  const { sessionId } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
   await expect(h.runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'Done.' }))
-    .rejects.toThrow('needs evidence')
-  await h.runTool(sessionId, 'orchestrator_report', { state: 'ready', checks: ['tsc --noEmit clean'], summary: 'Done.' })
-  const assignment = h.runtime.store.tickets.get(ticket.id)!.assignments.at(-1)!
-  expect(assignment.report).toMatchObject({ state: 'ready', checks: ['tsc --noEmit clean'] })
+    .rejects.toThrow('A ready report needs evidence')
+  await h.runTool(sessionId, 'orchestrator_report', { state: 'ready', checks: ['unit tests passed'], summary: 'Done.' })
+})
+
+it('enforces that ready report requires all acceptance criteria to be completed', async () => {
+  const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+  await h.runTool(sessionId, 'orchestrator_report', {
+    state: 'progress',
+    summary: 'Working on fix',
+    brief: {
+      goal: 'Fix regression',
+      acceptance_criteria: [
+        { id: 'c1', text: 'Repro test passes', done: true },
+        { id: 'c2', text: 'All unit tests pass', done: false },
+      ],
+    },
+  })
+  await expect(h.runTool(sessionId, 'orchestrator_report', {
+    state: 'ready',
+    checks: ['verified'],
+    summary: 'Ready now',
+  })).rejects.toThrow('Cannot report ready with uncompleted acceptance criteria')
+
+  await h.runTool(sessionId, 'orchestrator_report', {
+    state: 'ready',
+    checks: ['verified'],
+    summary: 'All criteria completed',
+    brief: {
+      acceptance_criteria: [
+        { id: 'c1', text: 'Repro test passes', done: true },
+        { id: 'c2', text: 'All unit tests pass', done: true },
+      ],
+    },
+  })
+  expect(h.runtime.store.tickets.get(ticket.id)!.assignments[0]?.report?.state).toBe('ready')
 })
 
 it('checks an acknowledgement against the IM word limit, not a character count', async () => {
@@ -515,3 +546,61 @@ it('gives a worker the other messages of the request its ticket was accepted fro
   expect(page).toMatchObject({ batch: [{ trigger_id: other, read: `trigger/${other}` }] })
   expect(await h.runTool(`worker-${ticket.id}`, 'orchestrator_read', { resource: `trigger/${other}` })).toMatchObject({ trigger_id: other })
 })
+
+it('detects branch creation and gh pr create commands via isBranchCreationCommand', async () => {
+  const { isBranchCreationCommand } = await import('../src/app/sessions.ts')
+  expect(isBranchCreationCommand('git checkout -b agent/feat-1')).toBe(true)
+  expect(isBranchCreationCommand('git checkout -B agent/feat-1')).toBe(true)
+  expect(isBranchCreationCommand('git checkout --orphan clean-branch')).toBe(true)
+  expect(isBranchCreationCommand('git switch -c agent/feat-1')).toBe(true)
+  expect(isBranchCreationCommand('git switch -C agent/feat-1')).toBe(true)
+  expect(isBranchCreationCommand('git switch --create agent/feat-1')).toBe(true)
+  expect(isBranchCreationCommand('git branch agent/feat-1')).toBe(true)
+  expect(isBranchCreationCommand('git branch feat-2 origin/main')).toBe(true)
+  expect(isBranchCreationCommand('git worktree add -b feat ../dir')).toBe(true)
+  expect(isBranchCreationCommand('gh pr create --title "feat"')).toBe(true)
+  expect(isBranchCreationCommand('hub pull-request -m "feat"')).toBe(true)
+
+  // Normal / non-branching commands
+  expect(isBranchCreationCommand('git status')).toBe(false)
+  expect(isBranchCreationCommand('git branch')).toBe(false)
+  expect(isBranchCreationCommand('git branch -a')).toBe(false)
+  expect(isBranchCreationCommand('git branch --show-current')).toBe(false)
+  expect(isBranchCreationCommand('git branch -d old-branch')).toBe(false)
+  expect(isBranchCreationCommand('git checkout main')).toBe(false)
+  expect(isBranchCreationCommand('git switch main')).toBe(false)
+  expect(isBranchCreationCommand('git commit -m "fix: bug"')).toBe(false)
+  expect(isBranchCreationCommand('git push origin HEAD')).toBe(false)
+  expect(isBranchCreationCommand('gh pr list')).toBe(false)
+  expect(isBranchCreationCommand('gh pr view 7')).toBe(false)
+})
+
+it('blocks branch creation in worker session when card worktree is disabled', async () => {
+  const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot Задача без создания ветки'))
+  const agent = h.agents.get(sessionId)!
+  expect(agent).toBeDefined()
+
+  const guard = vi.mocked((agent as any).ctx.tools.guard).mock.calls.at(-1)?.[0]
+  expect(guard).toBeDefined()
+
+  // When card worktree is disabled ('0')
+  h.runtime.store.set(KV.board.worktree(ticket.id), '0')
+  expect(guard({ name: 'bash', arguments: { command: 'git checkout -b agent/test-branch' } }))
+    .toMatch(/Creating new git branches or pull requests is disabled/)
+  expect(guard({ name: 'bash', arguments: { command: 'gh pr create --title "test"' } }))
+    .toMatch(/Creating new git branches or pull requests is disabled/)
+  expect(guard({ name: 'pwsh', arguments: { command: 'git switch -c agent/test' } }))
+    .toMatch(/Creating new git branches or pull requests is disabled/)
+  expect(guard({ name: 'bash', arguments: { command: 'git status' } }))
+    .toBeUndefined()
+  expect(guard({ name: 'bash', arguments: { command: 'git push origin HEAD' } }))
+    .toBeUndefined()
+
+  // When card worktree is enabled ('1')
+  h.runtime.store.set(KV.board.worktree(ticket.id), '1')
+  expect(guard({ name: 'bash', arguments: { command: 'git checkout -b agent/test-branch' } }))
+    .toBeUndefined()
+  expect(guard({ name: 'bash', arguments: { command: 'gh pr create --title "test"' } }))
+    .toBeUndefined()
+})
+

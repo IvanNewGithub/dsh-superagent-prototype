@@ -214,6 +214,16 @@ export type AssignmentState = 'pending' | 'running' | 'ended'
  * ready (`ready`), a person must act to unblock or recover it (`blocked` or `failed`), or nothing is left to do (`dropped`).
  */
 export type ReportState = 'progress' | 'waiting' | 'ready' | 'blocked' | 'failed' | 'dropped'
+
+export interface LivingBriefReport {
+  goal?: string
+  context?: string
+  acceptanceCriteria?: Array<{ id?: string; text: string; done?: boolean }>
+  decisions?: string[]
+  openQuestions?: string[]
+  handoff?: string
+}
+
 /** Binding between a ticket and one executor instance. */
 export interface Assignment {
   id: string
@@ -222,7 +232,7 @@ export interface Assignment {
   startedAt?: string
   endedAt?: string
   endedReason?: string
-  report?: { state: ReportState; summary: string; at: string; files?: string[]; checks?: string[] }
+  report?: { state: ReportState; summary: string; at: string; files?: string[]; checks?: string[]; brief?: LivingBriefReport }
   /** When Inputs last reached the worker; one at or after `report.at` means the worker has been busy with Inputs since that report. */
   deliveredAt?: string
   /**
