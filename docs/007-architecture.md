@@ -321,6 +321,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/board.ts` | `BoardMirror`: a ticket's card on the shared kanban board, kept in step with its stage; a card removed on the board is not recreated |
 | `src/app/store.ts` | The Store, and `Receipt`, a message of the outbox |
 | `src/app/store-read.ts` | `storeReads`: the Store's read queries for the views, the tools and the Sources' polls, which never write |
+| `src/app/store-retention.ts` | Conversation retention and retired-ticket workspace upkeep: `archiveExpired`, `retiredTickets`, `isInsideRoot`, and `retireTicketWorkspaces` |
 | `src/app/migration.ts` | The schema 11 migration: one step from schema 10 that writes every stored record in its current shape |
 | `src/app/effects.ts` | Effects |
 | `src/app/versions.ts` | `Versions`: a record kept as numbered snapshots with a pointer to the current one, for the settings and the prompts |
@@ -355,6 +356,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/views/overview.ts` | The overview: Tickets that need a person, problems, the last day's flow and the Executor's load |
 | `src/executor/dsh.ts` | The DshExecutor, `WorkerSlots`, `ticketExecution`, `inputMessage` and `mandateInstructions` |
 | `src/executor/background.ts` | A worker's background work in DeepSeek Harness, the shell jobs its Session owns (`ctx.jobs`) and its subagents (`ctx.subagents`): `runningJobs`, `untilQuiet`, `killJobs`, `collectJobs`, `stopSubagents`, `stopBackground`, `until`, and `cancelled`, the workers whose turn a stop of their subagents cancelled |
+| `src/executor/delivery-stalls.ts` | `DeliveryStalls` and `STALLED_AFTER`: tracks consecutive `Later` waits on queued worker deliveries and surfaces stalled tickets on the `deliveries` health entry |
 | `src/infra/commands.ts` | `Commands`, the CLI transport: `run`; `api` and `pages`, limited to the configured repository and validated; `lark` as the bot; `git`. `CliError` carries the code a command's output reports, such as a GitHub HTTP status, and a command that prints nothing fails with how it ended, never with its arguments; `validItems` skips and counts the malformed items of a list |
 | `src/infra/environment.ts` | The agent's process environment: command shims, the git configuration and credential helper, `runAsWorker`, and the checks of the environment and of a Ticket's directory |
 | `src/infra/paths.ts` | The package's root, where packaged files are |
@@ -441,6 +443,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/prompts.spec.ts` | Prompt validation, assembly and versions |
 | `tests/cards.spec.ts` | The rules the built-in text must state, file by file |
 | `tests/board.spec.ts` | `BoardMirror`: a card per ticket on the shared board, moved with its stage, absent without the kanban tools |
+| `tests/delivery-stalls.spec.ts` | `DeliveryStalls` threshold/settlement transitions and `DSH_KANBAN_WORKSPACE` execution-environment injection |
+| `tests/store-retention.spec.ts` | `archiveExpired`, `retiredTickets`, `isInsideRoot` path containment, and `retireTicketWorkspaces` |
 | `tests/kanban-source.spec.ts` | The Kanban Source: inbox cards as Triggers, once each, mirrored cards skipped, and tickets of cards a person closed, paused or deleted stopped |
 | `tests/model-surface.spec.ts` | Everything models read: tools, prompts, skills and inputs, checked against the tool schemas, the execution environment and the glossary, within a size budget per role |
 | `tests/deployment.spec.ts`, `tests/environment.spec.ts`, `tests/index.spec.ts` | The plugin configuration and setup, the agent's process environment, the plugin entry |

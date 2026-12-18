@@ -33,4 +33,5 @@ export async function apply(ctx: Context, config: DeploymentConfig): Promise<voi
   }
 }
 export type { Deployment, DeploymentConfig } from './deployment.ts'
+export { ARCHIVE_AFTER_MS, archiveExpired, retiredTickets } from './app/store-retention.ts'
 export * from './core/index.ts'

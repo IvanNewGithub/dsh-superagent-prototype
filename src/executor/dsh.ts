@@ -13,6 +13,7 @@ import { runAsWorker, verifyDirectory } from '../infra/environment.ts'
 import type { RoleModel, Settings } from '../policy.ts'
 import type { Store } from '../app/store.ts'
 import { Later, type Effects } from '../app/effects.ts'
+import { DeliveryStalls } from './delivery-stalls.ts'
 import { executionRoot, type Variable } from '../app/execution-environment.ts'
 import type { Sessions } from '../app/sessions.ts'
 import { WorktreeNameSchema } from '../app/assessment.ts'
@@ -68,6 +69,8 @@ export interface ExecutorHost {
   readonly effects: Pick<Effects, 'enqueue' | 'handle'>
   /** The `worker` health entry, which reports whether background worker event handling failed. */
   readonly health: HealthEntry
+  /** Optional `deliveries` health entry, which surfaces repeated `Later` waits on queued worker inputs. */
+  readonly deliveries?: HealthEntry
   readonly machine: Pick<Machine, 'stateDir'>
   readonly lifetime: AbortSignal
   /** Session manager for worker sessions and for relaying worker reports to the main Session. */
@@ -208,6 +211,7 @@ export class WorkerSlots {
 export class DshExecutor implements Executor {
   private readonly disposers: (() => void)[] = []
   private readonly slots: WorkerSlots
+  private readonly stalls: DeliveryStalls
   /** Transient failure counts tried so far: keyed by `assignment.id` for worker turns and `launch:<assignment.id>` for launches. */
   private readonly transient = new Map<string, number>()
   /** Assignment IDs currently waiting on a transient-failure backoff timer before resuming their worker turn. */
@@ -227,6 +231,7 @@ export class DshExecutor implements Executor {
   private readonly timers = new Set<ReturnType<typeof setTimeout>>()
   /** Registers the `launch` and `delivery` effect handlers; both are held (concurrency limit 0) while processing is paused. */
   constructor(private readonly host: ExecutorHost) {
+    this.stalls = new DeliveryStalls(host.deliveries)
     this.slots = new WorkerSlots(() => host.store.tickets.open().filter(ticket => this.running(ticket)).map(ticket => ticket.id),
       () => host.store.settings().executor.maxWorkers)
     // Each launch reserves a worker slot so launches run concurrently while slots are free.
@@ -321,20 +326,24 @@ export class DshExecutor implements Executor {
     await this.stopped(ticketId)
     const first = this.host.store.tickets.get(ticketId)
     const target = first && liveTicket(first) ? runningAssignment(first) : undefined
-    if (!first || !target || !first.undelivered.length) return
+    if (!first || !target || !first.undelivered.length) { this.stalls.settled(ticketId); return }
     let woken = false
     try {
       for (;;) {
         const ticket = this.host.store.tickets.get(ticketId)
         const assignment = ticket && liveTicket(ticket) ? runningAssignment(ticket) : undefined
         const inputId = ticket?.undelivered[0]
-        if (!ticket || !assignment || inputId === undefined) return
+        if (!ticket || !assignment || inputId === undefined) { this.stalls.settled(ticketId); return }
         // Waking an idle worker reserves a slot (including the extra slot reserved for human follow-ups).
         const sessionId = workerSessionId(ticketId)
         if (!woken && !this.running(ticket)) {
           // A person's message wakes its worker ahead of new launches, in the slot kept for it.
           const person = ticket.undelivered.some(id => fromPerson(ticket.inputs.find(item => item.id === id)))
-          this.slots.reserve(ticketId, person ? 'person' : 'wake')
+          try { this.slots.reserve(ticketId, person ? 'person' : 'wake') }
+          catch (error) {
+            if (!this.host.closing() && error instanceof Later) this.stalls.waited(ticketId, inputId, error.message)
+            throw error
+          }
           woken = true
         }
         const input = ticket.inputs.find(item => item.id === inputId)
@@ -345,12 +354,18 @@ export class DshExecutor implements Executor {
           }
           if (input) await this.deliverInput(ticket, assignment, input)
         } catch (error) {
-          if (this.host.closing() || error instanceof Later) throw error
+          if (this.host.closing()) throw error
+          if (error instanceof Later) {
+            this.stalls.waited(ticketId, inputId, error.message)
+            throw error
+          }
           const current = this.host.store.tickets.get(ticketId)
-          if (!current || !liveTicket(current) || runningAssignment(current)?.id !== assignment.id) return
+          if (!current || !liveTicket(current) || runningAssignment(current)?.id !== assignment.id) { this.stalls.settled(ticketId); return }
+          this.stalls.settled(ticketId)
           this.host.engine.deliveryFailed(ticketId, assignment.id, String(error))
           throw error
         }
+        this.stalls.settled(ticketId)
         this.host.engine.inputsDelivered(ticketId, assignment.id, [inputId])
       }
     } finally { if (woken) this.slots.free(ticketId) }
@@ -394,6 +409,7 @@ export class DshExecutor implements Executor {
       if (!ownTurn) this.host.context.agents.get(sessionId as SessionId)?.cancel({ kind: 'user' }, { keepInbox: false })
       // Its shell jobs and subagents stop with it, also those of a worker that ends its own turn.
       this.stopWork(ticket.id, reason)
+      this.stalls.settled(ticket.id)
       this.left.get(ticket.id)?.collect.abort(); this.left.delete(ticket.id); this.personal.delete(ticket.id)
     })
   }

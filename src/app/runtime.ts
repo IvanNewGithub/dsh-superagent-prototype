@@ -20,7 +20,7 @@ import { boardCall, BoardMirror, type BoardTools } from './board.ts'
 import { SourceRegistry } from '../sources/registry.ts'
 import { Commands } from '../infra/commands.ts'
 import type { Deployment, Machine } from '../deployment.ts'
-import { environmentOf, ticketEnvironment, type Variable } from './execution-environment.ts'
+import { environmentOf, executionRoot, ticketEnvironment, type Variable } from './execution-environment.ts'
 import type { SetupProblem } from '../setup.ts'
 import { DshExecutor, sourceTrigger, triggerMessage, workerSessionId } from '../executor/dsh.ts'
 import { ticketCard } from './cards.ts'
@@ -28,6 +28,7 @@ import { MasterAssessor } from './assessment.ts'
 import { readDshCredential } from './clef.ts'
 import { KV } from '../kv.ts'
 import { Store } from './store.ts'
+import { archiveExpired, retiredTickets, retireTicketWorkspaces, UPKEEP_INTERVAL_MS, type WorkspaceUnregister } from './store-retention.ts'
 import { evalsHealth } from './views/overview.ts'
 import { TextCache } from './cache.ts'
 import { Effects } from './effects.ts'
@@ -84,6 +85,8 @@ export class Runtime extends Service implements SourceHost {
   private releaseLock?: () => Promise<void>
   private closingFlag = false
   private stopping?: Promise<void>
+  private upkeepTimer?: ReturnType<typeof setInterval>
+  private readonly retiredDirs = new Set<string>()
   private readonly sourceDeps: SourceContextDeps
   private readonly toolHost: MainToolsHost & ExecutorToolsHost
   /** Non-zero while a main-Session tool is executing an Engine command, suppressing self-triggered domain event notices. */
@@ -131,7 +134,8 @@ export class Runtime extends Service implements SourceHost {
       const policyChanged: EngineForSettings['policyChanged'] = (from, to, effects) => { this.engine.policyChanged(from, to, effects) }
       this.settings = new Settings({ store, sources, engine: { policyChanged }, health: board, context: ctx, lifetime: this.lifetime, sessions,
         sourceHost: this, setup, requestPass: () => { this.passes.request() } })
-      this.executor = new DshExecutor({ context: ctx, get engine() { return runtime.engine }, store, effects, health: board.claim('worker'), machine,
+      this.executor = new DshExecutor({ context: ctx, get engine() { return runtime.engine }, store, effects, health: board.claim('worker'),
+        deliveries: board.claim('deliveries', { state: 'ready', detail: 'No delivery waits to be confirmed' }), machine,
         lifetime: this.lifetime, sessions, closing: () => this.closing(), paused: () => this.paused(), environment, sourceLink: link,
         repliedTo: trigger => repliedTo({ store, sources }, trigger) })
       this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, get deployment() { return setup.deployment }, effects,
@@ -251,7 +255,24 @@ export class Runtime extends Service implements SourceHost {
     this.executor.resume()
     this.passes.start()
     this.effects.start()
+    void this.runUpkeep()
+    this.upkeepTimer = setInterval(() => { void this.runUpkeep() }, UPKEEP_INTERVAL_MS)
+    this.upkeepTimer.unref?.()
     this.runtimeHealth.set({ state: 'ready', detail: 'Orchestrator is ready', at: now() })
+  }
+  /** Archives expired conversations into `*_archive` tables and unregisters retired ticket workspaces strictly inside `executionRoot`. */
+  private async runUpkeep(): Promise<void> {
+    if (this.closing() || this.lifetime.aborted) return
+    const warn = (message: string) => { this.ctx.logger.warn('dsh-superagent: %s', message) }
+    try {
+      const currentTime = Date.now()
+      archiveExpired(this.store, currentTime)
+      const retired = retiredTickets(this.store, currentTime)
+      const root = executionRoot(this.store.settings(), this.machine.stateDir)
+      await retireTicketWorkspaces(retired, root, this.ctx.workspaceRegistry as WorkspaceUnregister | undefined, this.retiredDirs, warn)
+    } catch (error) {
+      warn(`retention upkeep failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
   private httpHost(): HttpHost {
     const runtime = this
@@ -273,7 +294,7 @@ export class Runtime extends Service implements SourceHost {
   /** Idempotent stop; concurrent or repeated calls share the same shutdown promise. */
   stop(): Promise<void> { return this.stopping ??= this.shutdown() }
   private async shutdown(): Promise<void> {
-    this.closingFlag = true; const passes = this.passes.stop(); this.stopped.abort()
+    this.closingFlag = true; clearInterval(this.upkeepTimer); this.upkeepTimer = undefined; const passes = this.passes.stop(); this.stopped.abort()
     try {
       this.assessor.stop()
       const ids = [this.masterId, ...this.store.tickets.list().map(ticket => workerSessionId(ticket.id))]

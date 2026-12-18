@@ -5,13 +5,15 @@ import type { Deployment } from '../deployment.ts'
 import type { Settings } from '../policy.ts'
 import type { Localized, VariableSpec } from '../sources/kind.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
+import { defaultBoardWorkspace } from './board.ts'
 
-/** Variables registered by the Executor; `ticket` entries are populated only when a ticket is present. */
-export const EXECUTOR_VARIABLES: readonly (VariableSpec & { ticket?: true })[] = [
+/** Variables registered by the Executor; `ticket` entries apply only to workers, `orchestratorOnly` only to the orchestrator. */
+export const EXECUTOR_VARIABLES: readonly (VariableSpec & { ticket?: true; orchestratorOnly?: true })[] = [
   { key: 'DSH_SUPERAGENT_DIR', ticket: true, description: { zh: '这个工单的执行目录；执行器 Session 在其中工作', en: 'This ticket\'s directory; the executor Session works in it' } },
   { key: 'DSH_SUPERAGENT_NAME', ticket: true, description: { zh: '工单的短名，也是执行目录的名字', en: 'The ticket\'s short name, also its directory\'s name' } },
   { key: 'DSH_SUPERAGENT_TICKET', ticket: true, description: { zh: '工单 id', en: 'The ticket id' } },
   { key: 'DSH_SUPERAGENT_BLOCKED_COMMANDS', description: { zh: '这个执行环境禁止调用的命令，以空格分隔；不要运行它们', en: 'Commands blocked in this execution environment, separated by spaces; never run them' } },
+  { key: 'DSH_KANBAN_WORKSPACE', orchestratorOnly: true, description: { zh: '共享看板工作区目录；看板工具的 workspace 参数', en: 'Shared Kanban board workspace directory' } },
 ]
 export interface Variable { key: string; value: string; description: Localized; owner: string }
 
@@ -26,8 +28,16 @@ export function declaredVariables(sources: SourceRegistry, settings?: Settings):
 
 export function environmentOf(input: { deployment: Deployment; sources: SourceRegistry; settings: Settings; ticket?: { id: string; name: string; directory: string }; trigger?: Trigger }): Variable[] {
   const { deployment, sources, settings, ticket, trigger } = input
-  const executor: Record<string, string> = { DSH_SUPERAGENT_BLOCKED_COMMANDS: settings.executor.blockedCommands.join(' '), ...ticket ? { DSH_SUPERAGENT_DIR: ticket.directory, DSH_SUPERAGENT_NAME: ticket.name, DSH_SUPERAGENT_TICKET: ticket.id } : {} }
-  const result: Variable[] = EXECUTOR_VARIABLES.filter(spec => !spec.ticket || ticket).map(spec => ({ key: spec.key, value: executor[spec.key] ?? '', description: spec.description, owner: 'executor' }))
+  const configuredKanban = (settings.sources.kanban?.config as { path?: unknown } | undefined)?.path
+  const kanbanWorkspace = defaultBoardWorkspace(typeof configuredKanban === 'string' ? configuredKanban : undefined)
+  const executor: Record<string, string> = {
+    DSH_SUPERAGENT_BLOCKED_COMMANDS: settings.executor.blockedCommands.join(' '),
+    DSH_KANBAN_WORKSPACE: kanbanWorkspace,
+    ...ticket ? { DSH_SUPERAGENT_DIR: ticket.directory, DSH_SUPERAGENT_NAME: ticket.name, DSH_SUPERAGENT_TICKET: ticket.id } : {},
+  }
+  const result: Variable[] = EXECUTOR_VARIABLES
+    .filter(spec => (!spec.ticket || ticket) && (!spec.orchestratorOnly || !ticket))
+    .map(spec => ({ key: spec.key, value: executor[spec.key] ?? '', description: spec.description, owner: 'executor' }))
   for (const { kind, environment, config } of sources.environments(settings)) {
     const values = environment.values({ deployment, config, ...trigger ? { trigger } : {} })
     for (const spec of environment.variables) result.push({ key: spec.key, value: values[spec.key] ?? '', description: spec.description, owner: kind.kind })
