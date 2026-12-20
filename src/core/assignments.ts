@@ -27,6 +27,8 @@ export interface WorkerReport {
   brief?: LivingBriefReport
   /** The report was produced by the host, not the worker's own report: `waiting` after an idle turn, `failed` after an error, or a gate-escalated `blocked`. */
   synthesized?: true
+  /** The decoupled auditor's verdict on this report, when `settings.auditor` audited it (docs/009). */
+  audit?: { verdict: 'pass' | 'veto' | 'abstain'; mode: string; reason: string }
 }
 const RECOVERY_NOTE = 'The host restarted during this ticket. Inspect the current worktree, git history and GitHub state before continuing. Do not repeat an already completed external operation. Finish the original assignment and report its status.'
 
@@ -133,7 +135,8 @@ export class Assignments extends EnginePart {
       ...(report.files?.length ? { files: report.files.slice(0, 50) } : {}),
       ...(report.checks?.length ? { checks: report.checks.slice(0, 50) } : {}),
       ...(report.synthesized ? { synthesized: true as const } : {}),
-      ...(report.brief ? { brief: report.brief } : {}) }
+      ...(report.brief ? { brief: report.brief } : {}),
+      ...(report.audit ? { audit: report.audit } : {}) }
     ticket.updatedAt = at
     if (report.answers && !ticket.answers?.includes(report.answers)) ticket.answers = [...ticket.answers ?? [], report.answers]
     if (report.answers) this.takeUp(ticketId, report.answers)

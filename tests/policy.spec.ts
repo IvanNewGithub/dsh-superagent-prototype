@@ -256,6 +256,7 @@ describe('settings migration', () => {
       eval: { mode: 'auto', timeoutSeconds: 90, model: { provider: 'p', model: 'm' } },
       executor: { model: null, maxWorkers: 5, directory: '', prepare: '', blockedCommands: [], evidenceGate: true },
       clef: { mode: 'off', url: 'https://vps-acc742fa.tailc23f83.ts.net/v3/systemone', apiKeyEnv: 'OMNIROUTERV3_API_KEY', model: 'Clef', timeoutMs: 10000, confidence: 0.9 },
+      auditor: { mode: 'off', model: null, timeoutSeconds: 30 },
     })
     expect(migrateSettings(migrated)).toEqual(migrated)
   })

@@ -319,6 +319,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/outbox.ts` | The Outbox: the Engine's `Outbox` port, the receipts and the `reply` effects that send them |
 | `src/app/notices.ts` | The main Session's notices and relays: `eventNotice`, `reportRelay`, `resultRelay` and `followupRelay` |
 | `src/app/evidence.ts` | `evidenceGate` and `evidenceMode`: the deterministic check of a `ready` report's declared files before the report is recorded |
+| `src/app/auditor.ts` | The decoupled LLM auditor: a one-shot model call that re-checks a `ready` report against its evidence bundle, with `shadow`/`enforce` modes on the shared veto tally |
 | `src/app/board.ts` | `BoardMirror`: a ticket's card on the shared kanban board, kept in step with its stage; a card removed on the board is not recreated |
 | `src/app/store.ts` | The Store, and `Receipt`, a message of the outbox |
 | `src/app/store-read.ts` | `storeReads`: the Store's read queries for the views, the tools and the Sources' polls, which never write |

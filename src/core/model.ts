@@ -234,7 +234,9 @@ export interface Assignment {
   endedReason?: string
   report?: { state: ReportState; summary: string; at: string; files?: string[]; checks?: string[]; brief?: LivingBriefReport;
     /** The Executor or a gate produced this report without the worker's own words: a synthesized `waiting`/`failed`, or a gate-escalated `blocked`. */
-    synthesized?: true }
+    synthesized?: true
+    /** The decoupled auditor's verdict on this report (docs/009): a recorded `veto` is always shadow-mode; enforce vetoes throw before recording. */
+    audit?: { verdict: 'pass' | 'veto' | 'abstain'; mode: string; reason: string } }
   /** When Inputs last reached the worker; one at or after `report.at` means the worker has been busy with Inputs since that report. */
   deliveredAt?: string
   /**

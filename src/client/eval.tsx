@@ -216,10 +216,38 @@ function EvalBlock() {
   </form>
 }
 
+function AuditorBlock() {
+  const { t } = usePanel()
+  const block = useSettings().settings.blocks.auditor
+  const saved = { ...block.value, timeoutSeconds: String(block.value.timeoutSeconds) }
+  const draft = useBlockDraft('auditor', saved, block.revision, value => ({ ...value, timeoutSeconds: numberOf(value.timeoutSeconds) }))
+  const value = draft.value
+  const edit = (next: Partial<typeof value>) => draft.edit({ ...value, ...next })
+  return <form className="dt-form dt-block" onSubmit={event => { void draft.submit(event) }}>
+    <Fields disabled={draft.busy}>
+      <h2 className="dt-block-title">{t('auditorSettings')}<InfoTip text={t('auditorIntro')} /></h2>
+      <Section title={t('auditorMode')} hint={t(`auditorOption.${value.mode}`)}>
+        <SegmentedControl className="dt-segmented" label={t('auditorMode')} value={value.mode} onChange={mode => edit({ mode })}
+          options={(['off', 'shadow', 'enforce'] as const).map(mode => ({ value: mode, label: valueLabel(t, 'auditor', mode),
+            title: t(`auditorOption.${mode}`) }))} />
+      </Section>
+      <Field label={t('auditorTimeout')} hint={t('auditorTimeoutHint')}>
+        <Input type="number" min={LIMITS.auditorTimeoutSeconds.min} max={LIMITS.auditorTimeoutSeconds.max} required
+          value={value.timeoutSeconds} onChange={event => edit({ timeoutSeconds: event.target.value })} />
+      </Field>
+      <Section title={t('auditorModel')} hint={t('auditorModelHint')}>
+        <ModelField id="dt-auditor-model" value={value.model} onChange={model => edit({ model })} />
+      </Section>
+    </Fields>
+    <SaveBar {...draft} onDiscard={draft.discard} />
+  </form>
+}
+
 export function EvalSettings({ version }: { version?: string | undefined }) {
   return <div className="dt-form">
     <PolicyBlock />
     <EvalBlock />
-    <ConfigHistory blocks={['policy', 'eval']} versions {...version ? { focus: version } : {}} />
+    <AuditorBlock />
+    <ConfigHistory blocks={['policy', 'eval', 'auditor']} versions {...version ? { focus: version } : {}} />
   </div>
 }

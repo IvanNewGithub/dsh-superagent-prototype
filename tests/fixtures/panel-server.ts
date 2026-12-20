@@ -168,7 +168,8 @@ const settingsView = (): ApiResponse<'GET settings'> => ({
   blocks: { policy: { value: server.settings.policy, revision: server.revisions.policy ?? 0 },
     eval: { value: server.settings.eval, revision: server.revisions.eval ?? 0 },
     executor: { value: server.settings.executor, revision: server.revisions.executor ?? 0 },
-    clef: { value: server.settings.clef, revision: server.revisions.clef ?? 0 } },
+    clef: { value: server.settings.clef, revision: server.revisions.clef ?? 0 },
+    auditor: { value: server.settings.auditor, revision: server.revisions.auditor ?? 0 } },
   sources: sourceSettings(),
   environment: { root: '/srv/dsh-superagent/work', variables: [
     { owner: 'executor', enabled: true, variables: [{ key: 'DSH_SUPERAGENT_DIR', description: { zh: '工单的执行目录',

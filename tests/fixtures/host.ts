@@ -241,7 +241,24 @@ export async function startRuntime(seed?: (store: Store) => void) {
   const subagents = subagentRuntime(agents)
   const workspaces: { id: string; path: string; title: string }[] = []
   const sessionSummaries: { sessionId: string; cwd?: string; running: boolean; blank: boolean; agentAvailable: boolean; updatedAt: number }[] = []
-  const services = { agents, llm: { resolveCallConfig: vi.fn(async (value: unknown) => value) }, sessionController: controller,
+  /** The auditor model's next answer, as the JSON text it streams; `undefined` passes a clean `pass` verdict. */
+  let auditorAnswer: string | undefined
+  const passVerdict = JSON.stringify({ verdict: 'pass', reason: 'evidence supports the report',
+    dims: { evidence: { result: 'pass', reason: 'verified' }, scope: { result: 'pass', reason: 'in scope' },
+      criteria: { result: 'pass', reason: 'met' }, consistency: { result: 'pass', reason: 'consistent' } } })
+  const llm = {
+    resolveCallConfig: vi.fn(async (value: unknown) => value),
+    // The one-shot auxiliary-call path the auditor uses: answer streams as one text block, as an adapter emits it.
+    prepareCall: vi.fn(async (config: Record<string, unknown>) => ({ config, retryPolicy: {}, adapterDefaults: {},
+      stream: async function* () {
+        const text = auditorAnswer ?? passVerdict
+        yield { type: 'block-start' as const, index: 0, blockType: 'text' as const }
+        yield { type: 'text-delta' as const, index: 0, text }
+        yield { type: 'block-end' as const, index: 0, block: { type: 'text' as const, text } }
+        yield { type: 'finish' as const, reason: 'stop' as const }
+      } })),
+  }
+  const services = { agents, llm, sessionController: controller,
     sessionPersistence: persistence,
     workspaceRegistry: { create: async (cwd: string) => { const workspace = { id: cwd, path: cwd, title: cwd.split('/').pop() ?? cwd }; workspaces.push(workspace); return workspace },
       list: () => workspaces },
@@ -300,6 +317,8 @@ export async function startRuntime(seed?: (store: Store) => void) {
   /** A step of the worker claims what waits for it, and is cut off before the Session took it. */
   const claim = (sessionId: string) => { claims.get(sessionId)!() }
   return { runtime, ctx, directory, agents, tools, deliveries, relays, candidates, runTool, route, acceptedTicket, api, controller, persistence, subprocess, hooks, resolveDefault, stop,
-    jobs, subagents, llm: services.llm, step, claim, workspaces, sessionSummaries }
+    jobs, subagents, llm: services.llm, step, claim, workspaces, sessionSummaries,
+    /** Sets the auditor model's next streamed answer; `undefined` restores the default `pass` verdict. */
+    auditorAnswer: (answer?: string) => { auditorAnswer = answer } }
 }
 export type Host = Awaited<ReturnType<typeof startRuntime>>
