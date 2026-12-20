@@ -95,6 +95,15 @@ export const ClefConfigSchema = z.object({
   confidence: z.number().min(0).max(1).default(0.9),
 }).strict()
 export type ClefConfig = z.infer<typeof ClefConfigSchema>
+/** Decoupled report auditor settings (docs/009): a second model's verdict on a `ready` report before it is recorded. */
+export const AuditorConfigSchema = z.object({
+  /** `off` never audits, `shadow` records the verdict only, `enforce` refuses the report like the evidence gate. */
+  mode: z.enum(['off', 'shadow', 'enforce']).default('off'),
+  /** The auditor's own model, decoupled from the worker's; null falls back to `eval.model`. */
+  model: RoleModelSchema.nullable().default(null),
+  timeoutSeconds: z.number().int().min(LIMITS.auditorTimeoutSeconds.min).max(LIMITS.auditorTimeoutSeconds.max).default(30),
+}).strict()
+export type AuditorConfig = z.infer<typeof AuditorConfigSchema>
 const CommandNameSchema = z.string().regex(/^[A-Za-z0-9._-]+$/).refine(name => name !== '.' && name !== '..', 'Not a command name')
   .refine(name => !WORKER_COMMANDS.includes(name), `${WORKER_COMMANDS.join(', ')} cannot be blocked`)
 /** Executor settings: worker model, concurrency, ticket directory root (empty defaults to `<stateDir>/work`), `prepare` command, and blocked commands. */
@@ -104,6 +113,8 @@ export const ExecutorConfigSchema = z.object({
   directory: z.string().trim().refine(path => path === '' || path.startsWith('/'), 'An absolute path, or empty for <stateDir>/work').default(''),
   prepare: z.string().max(LIMITS.prepareCommand).default(''),
   blockedCommands: z.array(CommandNameSchema).default([]),
+  /** Deterministic evidence gate on `ready` reports (docs/009); disable to roll the gate back without a code revert. */
+  evidenceGate: z.boolean().default(true),
 }).strict()
 export const SourceInstanceSchema = z.object({ enabled: z.boolean().default(true), config: z.record(z.string(), z.unknown()).default({}) }).strict()
 export const SettingsSchema = z.object({
@@ -113,9 +124,10 @@ export const SettingsSchema = z.object({
   eval: EvalConfigSchema.default(() => EvalConfigSchema.parse({})),
   executor: ExecutorConfigSchema.default(() => ExecutorConfigSchema.parse({})),
   clef: ClefConfigSchema.default(() => ClefConfigSchema.parse({})),
+  auditor: AuditorConfigSchema.default(() => AuditorConfigSchema.parse({})),
 }).strict()
 export type Settings = z.infer<typeof SettingsSchema>
-export type SettingsBlock = 'policy' | 'eval' | 'executor' | 'clef' | `source:${string}`
+export type SettingsBlock = 'policy' | 'eval' | 'executor' | 'clef' | 'auditor' | `source:${string}`
 export type SettingsSave = SettingsBlock | 'pause'
 export type SettingsOrigin = 'panel' | 'tool' | 'sync'
 

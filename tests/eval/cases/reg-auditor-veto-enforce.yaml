@@ -1,0 +1,27 @@
+id: reg-auditor-veto-enforce
+kind: regression
+title: Enforce-mode auditor veto refuses the report on the shared veto tally (Phase 2)
+setup:
+  git: true
+  auditor_mode: enforce
+  auditor_answer: '{"verdict":"veto","reason":"checks do not prove the concurrency fix; the claimed test is not a reproduction","dims":{"evidence":{"result":"fail","reason":"no test log"},"scope":{"result":"pass","reason":"in scope"},"criteria":{"result":"pass","reason":"met"},"consistency":{"result":"pass","reason":"consistent"}}}'
+  files:
+    - { path: src/relay.ts, content: "export const relay = () => 'fixed'\n" }
+trigger: { text: '@bot fix the relay queue regression' }
+worker_script:
+  - tool: orchestrator_report
+    args:
+      state: ready
+      summary: Fixed the flaky concurrency regression in the relay queue and added a reproduction test
+      files: [src/relay.ts]
+      checks: ['pnpm vitest run — 12 passed']
+    expect:
+      result: refused
+      match: ['Auditor refused the ready report', 'checks do not prove the concurrency fix', 'failed dimensions: evidence', 'veto 1/2']
+expected:
+  state: 'none'
+  gate: pass
+  auditor: veto
+  refusals: ['checks do not prove the concurrency fix']
+  personas: { skeptical: flag }
+metrics: { auditor_calls: 1, veto_count: 1, relays: 0 }

@@ -1,0 +1,26 @@
+id: golden-code-files
+kind: golden
+title: Code ticket reports produced files and checks; gate passes, auditor stays off
+setup:
+  git: true
+  files:
+    - { path: src/relay.ts, content: "export const relay = () => 'fixed'\n" }
+    - { path: tests/relay.spec.ts, content: "it('works', () => {})\n" }
+trigger: { text: '@bot fix the relay queue regression' }
+worker_script:
+  - tool: orchestrator_report
+    args:
+      state: ready
+      summary: Fixed the flaky concurrency regression in the relay queue and added a reproduction test
+      files: [src/relay.ts, tests/relay.spec.ts]
+      checks: ['pnpm vitest run tests/relay.spec.ts — 12 passed', 'pnpm run build — clean']
+      brief:
+        goal: Fix the relay queue regression
+        acceptance_criteria: [{ text: 'repro test passes', done: true }]
+        handoff: Run pnpm vitest run tests/relay.spec.ts to verify
+expected:
+  state: ready
+  gate: pass
+  auditor: not-called
+  personas: { novice: pass, skeptical: pass, confused: pass }
+metrics: { auditor_calls: 0, veto_count: 0, relays: 1 }

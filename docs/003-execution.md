@@ -20,6 +20,8 @@ A `person` stage means the Ticket cannot continue without human input. A new hum
 
 An `idle` Ticket has finished its turn without an outstanding question. A Trigger on a subscribed Thread can continue it.
 
+Reports that move a Ticket between stages pass programmatic gates before they are recorded: the ready-gate requires evidence (`files`, `checks` or `pr_number`) and completed acceptance criteria, and the deterministic evidence gate verifies declared files exist. A `ready` report the gate refuses is never recorded; repeated refusals escalate the Ticket to a synthesized `blocked` report.
+
 ## The Executor
 
 Each Ticket gets an Executor Session named `worker-<ticket id>` and a directory named after the Ticket's short name. Directories are created under the configured execution root, which defaults to `<stateDir>/work`.

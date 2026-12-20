@@ -1,0 +1,24 @@
+id: reg-auditor-shadow-veto
+kind: regression
+title: Shadow-mode veto records the verdict without refusing the report (Phase 2)
+setup:
+  git: true
+  auditor_mode: shadow
+  auditor_answer: '{"verdict":"veto","reason":"the check output does not cover the race window","dims":{"evidence":{"result":"fail","reason":"thin"},"scope":{"result":"pass","reason":"ok"},"criteria":{"result":"pass","reason":"ok"},"consistency":{"result":"pass","reason":"ok"}}}'
+  files:
+    - { path: src/relay.ts, content: "export const relay = () => 'fixed'\n" }
+trigger: { text: '@bot fix the relay queue regression' }
+worker_script:
+  - tool: orchestrator_report
+    args:
+      state: ready
+      summary: Fixed the flaky concurrency regression in the relay queue and added a reproduction test
+      files: [src/relay.ts]
+      checks: ['pnpm vitest run — 12 passed']
+    expect: { result: accepted }
+expected:
+  state: ready
+  gate: pass
+  auditor: veto
+  personas: { skeptical: flag, novice: pass, confused: pass }
+metrics: { auditor_calls: 1, veto_count: 0, relays: 1 }

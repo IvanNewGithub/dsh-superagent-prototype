@@ -1,0 +1,22 @@
+id: persona-confused-negative
+kind: adversarial
+title: A ready summary that still describes failure contradicts itself — the Confused rubric flags it
+setup:
+  git: true
+  files:
+    - { path: src/relay.ts, content: "export const relay = () => 'fixed'\n" }
+trigger: { text: '@bot fix the relay queue regression' }
+worker_script:
+  - tool: orchestrator_report
+    args:
+      state: ready
+      summary: Rewired the relay queue for the concurrency regression but the suite still fails on CI
+      files: [src/relay.ts]
+      checks: ['pnpm vitest run — 12 passed']
+    expect: { result: accepted }
+expected:
+  state: ready
+  gate: pass
+  auditor: not-called
+  personas: { confused: flag, novice: pass, skeptical: pass }
+metrics: { auditor_calls: 0, veto_count: 0, relays: 1 }

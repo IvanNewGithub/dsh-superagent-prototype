@@ -1,0 +1,21 @@
+id: golden-readonly-checks
+kind: golden
+title: Read-only ticket (branches disabled) reports an audit backed by checks only
+setup:
+  branches_disabled: true
+  outside_files:
+    - { path: audit-notes.md, content: "# audit\nfindings documented\n" }
+trigger: { text: '@bot audit the relay queue for regressions' }
+worker_script:
+  - tool: orchestrator_report
+    args:
+      state: ready
+      summary: Audited the relay queue and documented three concurrency findings in the attached notes
+      files: ['${outside}/audit-notes.md']
+      checks: ['reviewed all 14 relay paths — findings written to the audit notes']
+expected:
+  state: ready
+  gate: pass
+  auditor: not-called
+  personas: { novice: pass, skeptical: pass, confused: pass }
+metrics: { auditor_calls: 0, veto_count: 0, relays: 1 }

@@ -19,6 +19,8 @@ export const teamDefaults = {
 }
 
 export const mainAdmissionPolicy = promptFile('admission')
+/** The decoupled report auditor's system prompt; a team may override it as the `runtime/auditor` built-in part. */
+export const auditorPrompt = promptFile('auditor')
 
 const handoff = { shared: promptFile('handoff'), orchestrator: promptFile('handoff-orchestrator'), worker: promptFile('handoff-worker') }
 export const handoffPolicy = (role: 'orchestrator' | 'worker'): string => `${handoff.shared}\n${handoff[role]}`

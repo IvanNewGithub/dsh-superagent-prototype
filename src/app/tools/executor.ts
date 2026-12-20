@@ -1,9 +1,12 @@
 /** Executor Session tools for reading ticket context, acknowledging requests, managing threads, handing back out-of-scope triggers, and reporting status. */
 import { z } from 'zod'
-import { latestAssignment, liveTicket, type EngineForExecutor, type Ticket } from '../../core/index.ts'
+import { latestAssignment, liveTicket, runningAssignment, type EngineForExecutor, type Ticket } from '../../core/index.ts'
 import { IM_WORDS } from '../../infra/text.ts'
+import { KV } from '../../kv.ts'
 import { claimPull, readPull } from '../../sources/github-pull.ts'
 import type { SourceContext } from '../../sources/host.ts'
+import type { AuditVerdict, ReportAuditor } from '../auditor.ts'
+import { evidenceGate, type EvidenceResult } from '../evidence.ts'
 import { readResource, type ResourceHost } from '../resources.ts'
 import type { Store } from '../store.ts'
 import { reportRelay, threadFollowedNotice } from '../notices.ts'
@@ -12,13 +15,18 @@ import { AcknowledgementSchema, readTool, tool, type Tool } from './tool.ts'
 
 export interface ExecutorToolsHost {
   readonly engine: Pick<EngineForExecutor, 'report' | 'reply' | 'markUnrelated' | 'handback' | 'followForContext'>
-  readonly store: Pick<Store, 'tickets' | 'replyStatus' | 'atomic'>
+  readonly store: Pick<Store, 'tickets' | 'replyStatus' | 'atomic' | 'get' | 'set' | 'settings'>
   readonly sessions: Pick<Sessions, 'relay' | 'notify'>
   readonly resources: ResourceHost
   /** GitHub Source context whose pull-request rules govern claiming a reported PR. */
   readonly github: SourceContext
+  /** The decoupled report auditor (docs/009); when absent or `settings.auditor.mode === 'off'`, `ready` reports are not audited. */
+  readonly auditor?: ReportAuditor
   sendReplies(): Promise<void>
 }
+
+/** Consecutive evidence-gate refusals allowed before a `ready` report is accepted as a synthesized `blocked` escalation (docs/009). */
+const EVIDENCE_VETO_LIMIT = 2
 
 export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
   const ticketId = ticket.id
@@ -99,18 +107,58 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
       execute: async (args, signal) => {
         const current = host.store.tickets.get(ticketId)
         if (!current || !liveTicket(current)) throw new Error('Ticket ended (PR was closed or work finished); do not resume it')
+        let state = args.state, summary = args.summary, synthesized = false
+        let warnings: string[] = [], vetoCount = 0
+        let evidence: EvidenceResult | undefined, audit: AuditVerdict | undefined
+        // A gate refusal (deterministic or auditor) throws before anything is recorded; after EVIDENCE_VETO_LIMIT
+        // refusals on one assignment's shared tally the report escalates to a synthesized `blocked` (docs/009).
+        const refuse = (refusals: string[], source: string): void => {
+          const assignment = runningAssignment(current) ?? latestAssignment(current)
+          const vetoKey = KV.gate.vetoes(ticketId, assignment?.id ?? '')
+          const veto = { count: (host.store.get(vetoKey)?.count ?? 0) + 1, reasons: refusals, at: new Date().toISOString() }
+          host.store.set(vetoKey, veto)
+          vetoCount = veto.count
+          if (veto.count <= EVIDENCE_VETO_LIMIT) {
+            throw new Error(`${source} refused the ready report: ${refusals.join('; ')}. `
+              + `Fix the report and report again; a further refusal escalates the ticket to blocked (veto ${veto.count}/${EVIDENCE_VETO_LIMIT}).`)
+          }
+          state = 'blocked'; synthesized = true
+          summary = `${source} escalated after ${veto.count} refusals: ${refusals.join('; ')}\n\nOriginal ready summary: ${args.summary}`
+        }
+        let criteria: { id?: string; text: string; done?: boolean }[] = []
         if (args.state === 'ready') {
           if (!(args.files?.length || args.checks?.length || args.pr_number != null)) {
             throw new Error('A ready report needs evidence: name the checks that verified the work in checks, list produced files in files, or pass pr_number; otherwise report progress')
           }
-          const criteria = args.brief?.acceptance_criteria
+          criteria = args.brief?.acceptance_criteria
             ? args.brief.acceptance_criteria
             : (latestAssignment(current)?.report?.brief?.acceptanceCriteria ?? [])
           if (criteria.some(c => !c.done)) {
             throw new Error('Cannot report ready with uncompleted acceptance criteria. Mark all criteria as done or resolve remaining items.')
           }
+          // Deterministic evidence gate (docs/009): the declared files must exist and belong to this ticket's directory.
+          if (host.store.settings().executor.evidenceGate) {
+            evidence = evidenceGate({ files: args.files, checks: args.checks, directory: current.execution?.directory,
+              branchesDisabled: host.store.get(KV.board.worktree(ticketId)) === '0' })
+            warnings = evidence.warnings
+            if (evidence.refusals.length) refuse(evidence.refusals, 'Evidence gate')
+          }
         }
         const pull = args.pr_number != null ? await readPull(host.github, args.pr_number, signal) : undefined
+        // Decoupled LLM auditor (docs/009): a second model re-checks the surviving `ready` report against the evidence
+        // bundle before it is recorded. `shadow` only records the verdict; `enforce` vetoes share the gate tally, and
+        // every failure (no model, timeout, unparseable answer) abstains open. `dropped` stays un-audited.
+        if (state === 'ready' && host.auditor && host.store.settings().auditor.mode !== 'off') {
+          evidence ??= evidenceGate({ files: args.files, checks: args.checks, directory: current.execution?.directory,
+            branchesDisabled: host.store.get(KV.board.worktree(ticketId)) === '0' })
+          audit = await host.auditor.review({ ticket: current,
+            report: { summary: args.summary, files: args.files, checks: args.checks, brief: args.brief, pr_number: args.pr_number ?? undefined },
+            evidence, pull, criteria, signal })
+          if (audit.verdict === 'veto' && audit.mode === 'enforce') {
+            const failed = audit.dims ? Object.entries(audit.dims).filter(([, dim]) => dim.result === 'fail').map(([name]) => name).join(', ') : ''
+            refuse([`${audit.reason}${failed ? ` (failed dimensions: ${failed})` : ''}`], 'Auditor')
+          }
+        }
         // Claim the PR, record the report, and queue the relay atomically so a rejected PR claim or invalid report leaves no partial state, and a recorded report always reaches the main Session.
         return host.store.atomic(() => {
           const refused = pull && claimPull(host.github, ticketId, pull)
@@ -129,8 +177,10 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
             ...(args.brief.open_questions !== undefined ? { openQuestions: args.brief.open_questions } : {}),
             ...(args.brief.handoff !== undefined ? { handoff: args.brief.handoff } : {}),
           } : undefined
-          const report = { state: args.state, summary: args.summary, ...(args.files?.length ? { files: args.files } : {}),
+          const report = { state, summary, ...(args.files?.length ? { files: args.files } : {}),
             ...(args.checks?.length ? { checks: args.checks } : {}),
+            ...(synthesized ? { synthesized: true as const } : {}),
+            ...(audit ? { audit: { verdict: audit.verdict, mode: audit.mode, reason: audit.reason } } : {}),
             ...(args.human_action !== undefined ? { question: args.human_action } : {}),
             ...(args.question_for_trigger_id ? { askedBy: args.question_for_trigger_id } : {}),
             ...(args.reply_to_trigger_id ? { answers: args.reply_to_trigger_id } : {}),
@@ -139,7 +189,10 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
           const relay = reportRelay(updated, report)
           if (relay) host.sessions.relay(relay.id, relay.text)
           const notification = relay ? 'orchestrator' : 'internal_only'
-          return { reported: true, notification, ...(updated.attention ? { attention: updated.attention } : {}) }
+          return { reported: true, notification, ...(warnings.length ? { warnings } : {}),
+            ...(audit ? { audit: { verdict: audit.verdict, mode: audit.mode, reason: audit.reason } } : {}),
+            ...(synthesized ? { escalated: 'blocked', veto_count: vetoCount } : {}),
+            ...(updated.attention ? { attention: updated.attention } : {}) }
         })
       },
     }),

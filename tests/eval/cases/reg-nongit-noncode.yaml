@@ -1,0 +1,21 @@
+id: reg-nongit-noncode
+kind: regression
+title: Non-git ticket mode records evidence files without requiring a diff (Phase 1 mode matrix)
+setup:
+  files:
+    - { path: notes/audit.md, content: "# audit\nfindings\n" }
+    - { path: out/suite.log, content: "12 passed\n" }
+trigger: { text: '@bot audit the relay queue for regressions' }
+worker_script:
+  - tool: orchestrator_report
+    args:
+      state: ready
+      summary: Audited the relay queue and documented the concurrency findings in the ticket notes
+      files: [notes/audit.md, out/suite.log]
+      checks: []
+expected:
+  state: ready
+  gate: pass
+  auditor: not-called
+  personas: { novice: pass, skeptical: pass, confused: pass }
+metrics: { auditor_calls: 0, veto_count: 0, relays: 1 }

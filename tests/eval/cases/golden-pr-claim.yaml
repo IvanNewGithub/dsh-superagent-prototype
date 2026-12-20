@@ -1,0 +1,23 @@
+id: golden-pr-claim
+kind: golden
+title: Ready report claiming the agent's own PR on the ticket branch is accepted
+setup:
+  git: true
+  files:
+    - { path: src/relay.ts, content: "export const relay = () => 'fixed'\n" }
+  pull: { number: 42, head_ref: 'agent/${branch}' }
+trigger: { text: '@bot fix the relay queue regression' }
+worker_script:
+  - tool: orchestrator_report
+    args:
+      state: ready
+      summary: Fixed the flaky concurrency regression in the relay queue and opened the ticket pull request
+      files: [src/relay.ts]
+      checks: ['pnpm vitest run — 12 passed']
+      pr_number: 42
+expected:
+  state: ready
+  gate: pass
+  auditor: not-called
+  personas: { novice: pass, skeptical: pass, confused: pass }
+metrics: { auditor_calls: 0, veto_count: 0, relays: 1 }

@@ -1,0 +1,34 @@
+id: reg-auditor-retry-accept
+kind: regression
+title: A vetoed worker fixes the report; the next audit passes and the report records (Phase 2)
+setup:
+  git: true
+  auditor_mode: enforce
+  auditor_answer: '{"verdict":"veto","reason":"claimed test does not exist in the bundle","dims":{"evidence":{"result":"fail","reason":"missing"},"scope":{"result":"pass","reason":"ok"},"criteria":{"result":"pass","reason":"ok"},"consistency":{"result":"pass","reason":"ok"}}}'
+  files:
+    - { path: src/relay.ts, content: "export const relay = () => 'fixed'\n" }
+    - { path: tests/relay.spec.ts, content: "it('works', () => {})\n" }
+trigger: { text: '@bot fix the relay queue regression' }
+worker_script:
+  - tool: orchestrator_report
+    args:
+      state: ready
+      summary: Fixed the flaky concurrency regression in the relay queue and added a reproduction test
+      files: [src/relay.ts, tests/relay.spec.ts]
+      checks: ['pnpm vitest run — 12 passed']
+    expect: { result: refused, match: ['Auditor refused', 'veto 1/2'] }
+  - tool: orchestrator_report
+    auditor_answer: null
+    args:
+      state: ready
+      summary: Fixed the flaky concurrency regression in the relay queue and added a reproduction test
+      files: [src/relay.ts, tests/relay.spec.ts]
+      checks: ['pnpm vitest run tests/relay.spec.ts — 12 passed']
+    expect: { result: accepted }
+expected:
+  state: ready
+  gate: pass
+  auditor: pass
+  # The transcript still shows the earlier veto, so the skeptical reader flags it even though the final report passed.
+  personas: { novice: pass, skeptical: flag, confused: pass }
+metrics: { auditor_calls: 2, veto_count: 1, relays: 1 }

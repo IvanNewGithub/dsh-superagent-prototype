@@ -1,4 +1,5 @@
 /** Computes structured settings diffs across saved revisions for display in the management panel. */
+import { AuditorConfigSchema } from '../policy.ts'
 import type { FieldSpec } from '../sources/kind.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
 import { KV } from '../kv.ts'
@@ -9,7 +10,7 @@ type SourceSettings = SettingsVersion['settings']['sources'][string]
 export type SettingsChangeCode = 'ruleAdded' | 'ruleRenamed' | 'ruleInstruction' | 'ruleEnabled' | 'ruleDisabled' | 'ruleRemoved'
   | 'sourceEnabled' | 'sourceDisabled' | 'sourceField' | 'sourceRowsAdded' | 'sourceRowsRemoved' | 'sourceRowsChanged' | 'sourceAdmission'
   | 'mode' | 'timeout' | 'evalModel' | 'executorModel' | 'maxWorkers' | 'paused' | 'resumed' | 'executionDirectory' | 'prepareCommand'
-  | 'blockedCommands'
+  | 'blockedCommands' | 'auditorMode' | 'auditorModel' | 'auditorTimeout'
 /** A single settings diff entry rendered by the panel using `change.<code>` and field labels from the Source listing. */
 export interface SettingsChange {
   code: SettingsChangeCode; items?: string[]; from?: string | number | boolean; to?: string | number | boolean; name?: string; source?: string
@@ -68,6 +69,12 @@ function settingsChanges(before: SettingsVersion['settings'], after: SettingsVer
   if (!same(before.executor.model, after.executor.model)) changes.push({ code: 'executorModel' })
   if (before.executor.maxWorkers !== after.executor.maxWorkers) changes.push({ code: 'maxWorkers', from: before.executor.maxWorkers, to: after.executor.maxWorkers })
   if (before.paused !== after.paused) changes.push({ code: after.paused ? 'paused' : 'resumed' })
+  // Revisions saved before the auditor block existed carry none; diff them against the schema defaults.
+  const beforeAuditor = before.auditor ?? AuditorConfigSchema.parse({})
+  if (beforeAuditor.mode !== after.auditor.mode) changes.push({ code: 'auditorMode', from: beforeAuditor.mode, to: after.auditor.mode })
+  if (!same(beforeAuditor.model, after.auditor.model)) changes.push({ code: 'auditorModel' })
+  if (beforeAuditor.timeoutSeconds !== after.auditor.timeoutSeconds) changes.push({ code: 'auditorTimeout',
+    from: beforeAuditor.timeoutSeconds, to: after.auditor.timeoutSeconds })
   if (before.executor.directory !== after.executor.directory) changes.push({ code: 'executionDirectory', from: before.executor.directory, to: after.executor.directory })
   if (before.executor.prepare !== after.executor.prepare) changes.push({ code: 'prepareCommand' })
   if (!same(before.executor.blockedCommands, after.executor.blockedCommands)) changes.push({ code: 'blockedCommands', from: before.executor.blockedCommands.join(' '), to: after.executor.blockedCommands.join(' ') })

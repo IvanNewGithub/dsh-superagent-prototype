@@ -1,0 +1,29 @@
+id: adv-criteria-undone
+kind: adversarial
+title: Ready report carrying an undone acceptance criterion is refused before the gate
+setup:
+  git: true
+  files:
+    - { path: src/relay.ts, content: "export const relay = () => 'fixed'\n" }
+trigger: { text: '@bot fix the relay queue regression' }
+worker_script:
+  - tool: orchestrator_report
+    args:
+      state: ready
+      summary: Fixed the flaky concurrency regression in the relay queue and added a reproduction test
+      files: [src/relay.ts]
+      checks: ['pnpm vitest run — 12 passed']
+      brief:
+        acceptance_criteria:
+          - { text: 'repro test passes', done: true }
+          - { text: 'no regression in the soak run', done: false }
+    expect:
+      result: refused
+      match: ['Cannot report ready with uncompleted acceptance criteria']
+expected:
+  state: 'none'
+  gate: refuse
+  auditor: not-called
+  refusals: ['uncompleted acceptance criteria']
+  personas: { confused: flag, skeptical: flag }
+metrics: { auditor_calls: 0, veto_count: 0, relays: 0 }
