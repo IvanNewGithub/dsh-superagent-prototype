@@ -1,4 +1,7 @@
 /** Session tool registration, role-scoped resource reads, and routing/settings tool contracts. */
+import { rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TICKET_STATES } from '../src/app/cards.ts'
 import { builtInBase, builtInParts, defaultPrompts } from '../src/app/prompts.ts'
@@ -309,6 +312,50 @@ it('enforces that ready report requires all acceptance criteria to be completed'
     },
   })
   expect(h.runtime.store.tickets.get(ticket.id)!.assignments[0]?.report?.state).toBe('ready')
+})
+
+it('persists the report\'s checks on the assignment and counts them in the relay', async () => {
+  const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+  await h.runTool(sessionId, 'orchestrator_report', { state: 'ready', checks: ['typecheck green', 'tests green'], summary: 'Done.' })
+  await h.runtime.idle()
+  expect(h.runtime.store.tickets.get(ticket.id)!.assignments[0]?.report?.checks).toEqual(['typecheck green', 'tests green'])
+  const relay = h.relays(h.runtime.masterId).find(item => item.kind === 'worker_report' && item.state === 'ready')
+  expect(relay).toMatchObject({ checks_count: 2 })
+})
+
+it('refuses a ready report whose declared files do not exist, before anything is recorded', async () => {
+  const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+  await expect(h.runTool(sessionId, 'orchestrator_report', { state: 'ready', files: ['ghost.ts'], checks: ['ran tests'], summary: 'Done.' }))
+    .rejects.toThrow('Evidence gate refused the ready report: evidence file not found: ghost.ts')
+  expect(h.runtime.store.tickets.get(ticket.id)!.assignments[0]?.report).toBeUndefined()
+  await h.runTool(sessionId, 'orchestrator_report', { state: 'ready', checks: ['ran tests'], summary: 'Done.' })
+})
+
+it('escalates to a synthesized blocked report after the evidence-gate veto limit', async () => {
+  const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+  const attempt = () => h.runTool(sessionId, 'orchestrator_report', { state: 'ready', files: ['ghost.ts'], checks: ['ran tests'], summary: 'Done.' })
+  await expect(attempt()).rejects.toThrow('Evidence gate refused')
+  await expect(attempt()).rejects.toThrow('Evidence gate refused')
+  expect(await attempt()).toMatchObject({ reported: true, escalated: 'blocked', veto_count: 3 })
+  const report = h.runtime.store.tickets.get(ticket.id)!.assignments[0]?.report
+  expect(report).toMatchObject({ state: 'blocked', synthesized: true })
+  expect(report?.summary).toContain('evidence file not found: ghost.ts')
+})
+
+it('lets an outside-directory artifact pass the evidence gate with a warning, and refuses other outside files', async () => {
+  const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+  const outside = join(tmpdir(), `evidence-${ticket.id}.ts`)
+  writeFileSync(outside, 'x')
+  try {
+    await expect(h.runTool(sessionId, 'orchestrator_report', { state: 'ready', files: [outside], checks: ['done'], summary: 'Done.' }))
+      .rejects.toThrow('evidence file outside ticket directory')
+    const note = join(tmpdir(), `evidence-${ticket.id}.md`)
+    writeFileSync(note, 'x')
+    try {
+      const result = await h.runTool(sessionId, 'orchestrator_report', { state: 'ready', files: [note], checks: ['reviewed'], summary: 'Done.' })
+      expect(result.warnings).toEqual([expect.stringContaining('outside ticket directory')])
+    } finally { rmSync(note, { force: true }) }
+  } finally { rmSync(outside, { force: true }) }
 })
 
 it('checks an acknowledgement against the IM word limit, not a character count', async () => {

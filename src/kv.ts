@@ -43,6 +43,8 @@ export const KV = {
     worktree: family<string, [ticket: string]>('board-worktree:') },
   /** Kanban Source: inbox cards already taken into tickets, by card ID. */
   kanban: { seen: family<string, [card: string]>('kanban-seen:') },
+  /** Evidence gate: consecutive refusals of a `ready` report on one assignment, which escalate to `blocked` at the limit. */
+  gate: { vetoes: family<{ count: number; reasons: string[]; at: string }, [ticket: string, assignment: string]>('gate-veto:') },
   /**
    * GitHub Source: notification cursor and pending retries; per-Issue/PR read cursor shared by notification and polled reads;
    * per-stream cursor, start times by kind, and ETag; default-branch CI state; and per-PR CI fingerprint and revision (`revision`

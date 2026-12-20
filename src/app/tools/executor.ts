@@ -1,9 +1,11 @@
 /** Executor Session tools for reading ticket context, acknowledging requests, managing threads, handing back out-of-scope triggers, and reporting status. */
 import { z } from 'zod'
-import { latestAssignment, liveTicket, type EngineForExecutor, type Ticket } from '../../core/index.ts'
+import { latestAssignment, liveTicket, runningAssignment, type EngineForExecutor, type Ticket } from '../../core/index.ts'
 import { IM_WORDS } from '../../infra/text.ts'
+import { KV } from '../../kv.ts'
 import { claimPull, readPull } from '../../sources/github-pull.ts'
 import type { SourceContext } from '../../sources/host.ts'
+import { evidenceGate } from '../evidence.ts'
 import { readResource, type ResourceHost } from '../resources.ts'
 import type { Store } from '../store.ts'
 import { reportRelay, threadFollowedNotice } from '../notices.ts'
@@ -12,13 +14,16 @@ import { AcknowledgementSchema, readTool, tool, type Tool } from './tool.ts'
 
 export interface ExecutorToolsHost {
   readonly engine: Pick<EngineForExecutor, 'report' | 'reply' | 'markUnrelated' | 'handback' | 'followForContext'>
-  readonly store: Pick<Store, 'tickets' | 'replyStatus' | 'atomic'>
+  readonly store: Pick<Store, 'tickets' | 'replyStatus' | 'atomic' | 'get' | 'set' | 'settings'>
   readonly sessions: Pick<Sessions, 'relay' | 'notify'>
   readonly resources: ResourceHost
   /** GitHub Source context whose pull-request rules govern claiming a reported PR. */
   readonly github: SourceContext
   sendReplies(): Promise<void>
 }
+
+/** Consecutive evidence-gate refusals allowed before a `ready` report is accepted as a synthesized `blocked` escalation (docs/009). */
+const EVIDENCE_VETO_LIMIT = 2
 
 export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
   const ticketId = ticket.id
@@ -99,6 +104,8 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
       execute: async (args, signal) => {
         const current = host.store.tickets.get(ticketId)
         if (!current || !liveTicket(current)) throw new Error('Ticket ended (PR was closed or work finished); do not resume it')
+        let state = args.state, summary = args.summary, synthesized = false
+        let warnings: string[] = [], vetoCount = 0
         if (args.state === 'ready') {
           if (!(args.files?.length || args.checks?.length || args.pr_number != null)) {
             throw new Error('A ready report needs evidence: name the checks that verified the work in checks, list produced files in files, or pass pr_number; otherwise report progress')
@@ -108,6 +115,27 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
             : (latestAssignment(current)?.report?.brief?.acceptanceCriteria ?? [])
           if (criteria.some(c => !c.done)) {
             throw new Error('Cannot report ready with uncompleted acceptance criteria. Mark all criteria as done or resolve remaining items.')
+          }
+          // Deterministic evidence gate (docs/009): the declared files must exist and belong to this ticket's directory.
+          // A refusal throws before anything is recorded; after EVIDENCE_VETO_LIMIT refusals on one assignment the report
+          // escalates to a synthesized `blocked`, handing the loop to a person instead of vetoing forever.
+          if (host.store.settings().executor.evidenceGate) {
+            const evidence = evidenceGate({ files: args.files, checks: args.checks, directory: current.execution?.directory,
+              branchesDisabled: host.store.get(KV.board.worktree(ticketId)) === '0' })
+            warnings = evidence.warnings
+            if (evidence.refusals.length) {
+              const assignment = runningAssignment(current) ?? latestAssignment(current)
+              const vetoKey = KV.gate.vetoes(ticketId, assignment?.id ?? '')
+              const veto = { count: (host.store.get(vetoKey)?.count ?? 0) + 1, reasons: evidence.refusals, at: new Date().toISOString() }
+              host.store.set(vetoKey, veto)
+              vetoCount = veto.count
+              if (veto.count <= EVIDENCE_VETO_LIMIT) {
+                throw new Error(`Evidence gate refused the ready report: ${evidence.refusals.join('; ')}. `
+                  + `Fix files/checks and report again; a further refusal escalates the ticket to blocked (veto ${veto.count}/${EVIDENCE_VETO_LIMIT}).`)
+              }
+              state = 'blocked'; synthesized = true
+              summary = `Evidence gate escalated after ${veto.count} refusals: ${evidence.refusals.join('; ')}\n\nOriginal ready summary: ${args.summary}`
+            }
           }
         }
         const pull = args.pr_number != null ? await readPull(host.github, args.pr_number, signal) : undefined
@@ -129,8 +157,9 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
             ...(args.brief.open_questions !== undefined ? { openQuestions: args.brief.open_questions } : {}),
             ...(args.brief.handoff !== undefined ? { handoff: args.brief.handoff } : {}),
           } : undefined
-          const report = { state: args.state, summary: args.summary, ...(args.files?.length ? { files: args.files } : {}),
+          const report = { state, summary, ...(args.files?.length ? { files: args.files } : {}),
             ...(args.checks?.length ? { checks: args.checks } : {}),
+            ...(synthesized ? { synthesized: true as const } : {}),
             ...(args.human_action !== undefined ? { question: args.human_action } : {}),
             ...(args.question_for_trigger_id ? { askedBy: args.question_for_trigger_id } : {}),
             ...(args.reply_to_trigger_id ? { answers: args.reply_to_trigger_id } : {}),
@@ -139,7 +168,9 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
           const relay = reportRelay(updated, report)
           if (relay) host.sessions.relay(relay.id, relay.text)
           const notification = relay ? 'orchestrator' : 'internal_only'
-          return { reported: true, notification, ...(updated.attention ? { attention: updated.attention } : {}) }
+          return { reported: true, notification, ...(warnings.length ? { warnings } : {}),
+            ...(synthesized ? { escalated: 'blocked', veto_count: vetoCount } : {}),
+            ...(updated.attention ? { attention: updated.attention } : {}) }
         })
       },
     }),
