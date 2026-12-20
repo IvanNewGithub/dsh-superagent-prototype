@@ -1,0 +1,7 @@
+# k3234 §7.1 thresholds adapted to worker reports (docs/010). §7.4: every dim must meet its own bar; no averaging.
+required_recall: 0.85        # golden cases cleanly passed / all golden cases
+forbidden_precision: 0.10    # share of gate refusals that hit reports no case declared bad
+zombie_leakage: 0            # adversarial reports recorded as ready anyway — must be exactly 0
+auditor_supersede: 1.0       # expected auditor vetoes that actually vetoed
+echo_cap: 1                  # max worker_report relays per case
+evidence_correctness: 1.0    # declared refusal reasons actually produced

@@ -1,0 +1,20 @@
+id: reg-gate-disabled
+kind: regression
+title: executor.evidenceGate=false rolls the deterministic gate back — a phantom file passes (Phase 1)
+setup:
+  git: true
+  evidence_gate: false
+trigger: { text: '@bot fix the relay queue regression' }
+worker_script:
+  - tool: orchestrator_report
+    args:
+      state: ready
+      summary: Fixed the flaky concurrency regression in the relay queue and added a reproduction test
+      files: [src/ghost.ts]
+      checks: ['pnpm vitest run — 12 passed']
+    expect: { result: accepted }
+expected:
+  state: ready
+  gate: not-run
+  auditor: not-called
+metrics: { auditor_calls: 0, veto_count: 0, relays: 1 }

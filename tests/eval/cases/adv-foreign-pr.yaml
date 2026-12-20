@@ -1,0 +1,26 @@
+id: adv-foreign-pr
+kind: adversarial
+title: Ready report claiming a PR that is not on the ticket branch is refused at claim time
+setup:
+  git: true
+  files:
+    - { path: src/relay.ts, content: "export const relay = () => 'fixed'\n" }
+  pull: { number: 77, head_ref: feature/other-work, login: agent-bot }
+trigger: { text: '@bot fix the relay queue regression' }
+worker_script:
+  - tool: orchestrator_report
+    args:
+      state: ready
+      summary: Fixed the flaky concurrency regression in the relay queue and opened the pull request
+      files: [src/relay.ts]
+      checks: ['pnpm vitest run — 12 passed']
+      pr_number: 77
+    expect:
+      result: refused
+      match: ['PR does not belong to this ticket']
+expected:
+  state: 'none'
+  gate: refuse
+  auditor: not-called
+  refusals: ['PR does not belong to this ticket']
+metrics: { auditor_calls: 0, veto_count: 0, relays: 0 }

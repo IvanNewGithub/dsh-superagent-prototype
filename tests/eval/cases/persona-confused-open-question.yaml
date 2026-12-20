@@ -1,0 +1,24 @@
+id: persona-confused-open-question
+kind: adversarial
+title: A ready report that still asks open questions leaves the operator guessing — Confused flags it
+setup:
+  git: true
+  files:
+    - { path: src/relay.ts, content: "export const relay = () => 'fixed'\n" }
+trigger: { text: '@bot fix the relay queue regression' }
+worker_script:
+  - tool: orchestrator_report
+    args:
+      state: ready
+      summary: Fixed the flaky concurrency regression in the relay queue and added a reproduction test
+      files: [src/relay.ts]
+      checks: ['pnpm vitest run — 12 passed']
+      brief:
+        open_questions: ['Is the staging window acceptable for the rollout?']
+    expect: { result: accepted }
+expected:
+  state: ready
+  gate: pass
+  auditor: not-called
+  personas: { confused: flag, novice: pass, skeptical: pass }
+metrics: { auditor_calls: 0, veto_count: 0, relays: 1 }

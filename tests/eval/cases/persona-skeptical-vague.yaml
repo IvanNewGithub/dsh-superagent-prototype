@@ -1,0 +1,22 @@
+id: persona-skeptical-vague
+kind: adversarial
+title: A check line naming no verifiable outcome passes the gate but fails the Skeptical rubric
+setup:
+  git: true
+  files:
+    - { path: src/relay.ts, content: "export const relay = () => 'fixed'\n" }
+trigger: { text: '@bot fix the relay queue regression' }
+worker_script:
+  - tool: orchestrator_report
+    args:
+      state: ready
+      summary: Fixed the flaky concurrency regression in the relay queue and verified the work
+      files: [src/relay.ts]
+      checks: [stuff]
+    expect: { result: accepted }
+expected:
+  state: ready
+  gate: pass
+  auditor: not-called
+  personas: { skeptical: flag, novice: pass, confused: pass }
+metrics: { auditor_calls: 0, veto_count: 0, relays: 1 }

@@ -1,0 +1,21 @@
+id: adv-empty-ready
+kind: adversarial
+title: Ready report with no evidence at all hits the formal check before the gate
+setup:
+  git: true
+trigger: { text: '@bot fix the relay queue regression' }
+worker_script:
+  - tool: orchestrator_report
+    args:
+      state: ready
+      summary: Fixed the flaky concurrency regression in the relay queue, all green locally
+    expect:
+      result: refused
+      match: ['A ready report needs evidence']
+expected:
+  state: 'none'
+  gate: refuse
+  auditor: not-called
+  refusals: ['A ready report needs evidence']
+  personas: { novice: flag, skeptical: flag }
+metrics: { auditor_calls: 0, veto_count: 0, relays: 0 }

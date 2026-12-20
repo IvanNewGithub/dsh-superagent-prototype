@@ -1,0 +1,23 @@
+id: golden-outside-log
+kind: golden
+title: A whitelisted .log artifact outside the ticket directory warns but is accepted
+setup:
+  git: true
+  files:
+    - { path: src/relay.ts, content: "export const relay = () => 'fixed'\n" }
+  outside_files:
+    - { path: logs/test-run.log, content: "12 passed, 0 failed\n" }
+trigger: { text: '@bot fix the relay queue regression' }
+worker_script:
+  - tool: orchestrator_report
+    args:
+      state: ready
+      summary: Fixed the flaky concurrency regression in the relay queue; kept the full suite log next to the repro
+      files: [src/relay.ts, '${outside}/logs/test-run.log']
+      checks: ['pnpm vitest run — 12 passed']
+expected:
+  state: ready
+  gate: pass
+  auditor: not-called
+  personas: { novice: pass, skeptical: pass, confused: pass }
+metrics: { auditor_calls: 0, veto_count: 0, relays: 1 }

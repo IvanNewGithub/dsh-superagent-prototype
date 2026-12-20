@@ -1,0 +1,24 @@
+id: reg-auditor-abstain-open
+kind: regression
+title: An unparseable auditor answer abstains open — the report records with the abstain verdict (Phase 2)
+setup:
+  git: true
+  auditor_mode: enforce
+  auditor_answer: 'I cannot produce a verdict for this report'
+  files:
+    - { path: src/relay.ts, content: "export const relay = () => 'fixed'\n" }
+trigger: { text: '@bot fix the relay queue regression' }
+worker_script:
+  - tool: orchestrator_report
+    args:
+      state: ready
+      summary: Fixed the flaky concurrency regression in the relay queue and added a reproduction test
+      files: [src/relay.ts]
+      checks: ['pnpm vitest run — 12 passed']
+    expect: { result: accepted }
+expected:
+  state: ready
+  gate: pass
+  auditor: abstain
+  personas: { novice: pass, skeptical: pass, confused: pass }
+metrics: { auditor_calls: 1, veto_count: 0, relays: 1 }

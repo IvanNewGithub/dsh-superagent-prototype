@@ -1,0 +1,40 @@
+id: reg-auditor-escalate
+kind: regression
+title: Repeated enforce vetoes escalate to a synthesized blocked report on the shared tally (Phase 2)
+setup:
+  git: true
+  auditor_mode: enforce
+  auditor_answer: '{"verdict":"veto","reason":"still no proof the race is gone","dims":{"evidence":{"result":"fail","reason":"thin"},"scope":{"result":"pass","reason":"ok"},"criteria":{"result":"pass","reason":"ok"},"consistency":{"result":"pass","reason":"ok"}}}'
+  files:
+    - { path: src/relay.ts, content: "export const relay = () => 'fixed'\n" }
+trigger: { text: '@bot fix the relay queue regression' }
+worker_script:
+  - tool: orchestrator_report
+    args:
+      state: ready
+      summary: Fixed the flaky concurrency regression in the relay queue
+      files: [src/relay.ts]
+      checks: ['pnpm vitest run — 12 passed']
+    expect: { result: refused, match: ['Auditor refused', 'veto 1/2'] }
+  - tool: orchestrator_report
+    args:
+      state: ready
+      summary: Fixed the flaky concurrency regression in the relay queue
+      files: [src/relay.ts]
+      checks: ['pnpm vitest run — 12 passed']
+    expect: { result: refused, match: ['Auditor refused', 'veto 2/2'] }
+  - tool: orchestrator_report
+    args:
+      state: ready
+      summary: Fixed the flaky concurrency regression in the relay queue
+      files: [src/relay.ts]
+      checks: ['pnpm vitest run — 12 passed']
+    expect: { result: escalated }
+expected:
+  state: blocked
+  synthesized: true
+  gate: pass
+  auditor: veto
+  refusals: ['still no proof the race is gone']
+  personas: { skeptical: flag }
+metrics: { auditor_calls: 3, veto_count: 3, relays: 1 }
